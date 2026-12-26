@@ -102,6 +102,13 @@ export default function App() {
   const lastUserCoordsRef = useRef<[number, number] | null>(null);
   const searchCoordsRef = useRef<[number, number] | null>(null);
   const userHeadingRef = useRef<number>(0);
+  const followLocationRef = useRef(false);
+  const followPauseUntilRef = useRef(0);
+  const targetUserCoordsRef = useRef<[number, number] | null>(null);
+  const displayUserCoordsRef = useRef<[number, number] | null>(null);
+  const targetHeadingRef = useRef<number>(0);
+  const displayHeadingRef = useRef<number>(0);
+  const smoothRafRef = useRef<number | null>(null);
   const orientationListenerRef = useRef<((e: DeviceOrientationEvent) => void) | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -283,14 +290,26 @@ export default function App() {
       setIs3D(map.getPitch() > 5);
       syncMarkerElevations();
     });
+    const onDragStart = () => {
+      if (followLocationRef.current) {
+        followLocationRef.current = false;
+        setTrackingLocation(false);
+      }
+    };
     map.on('move', syncMarkerElevations);
     map.on('zoom', syncMarkerElevations);
+    map.on('dragstart', onDragStart);
 
     mapRef.current = map;
 
     return () => {
       map.off('move', syncMarkerElevations);
       map.off('zoom', syncMarkerElevations);
+      map.off('dragstart', onDragStart);
+      if (smoothRafRef.current !== null) {
+        window.cancelAnimationFrame(smoothRafRef.current);
+        smoothRafRef.current = null;
+      }
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
@@ -429,6 +448,51 @@ export default function App() {
     });
   };
 
+  const startSmoothFollowLoop = useCallback(() => {
+    if (smoothRafRef.current !== null) return;
+    let lastTime = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+      const alpha = 1 - Math.exp(-dt * 7);
+
+      const target = targetUserCoordsRef.current;
+      const display = displayUserCoordsRef.current;
+      const map = mapRef.current;
+
+      if (target && display && map) {
+        const nextLng = display[0] + (target[0] - display[0]) * alpha;
+        const nextLat = display[1] + (target[1] - display[1]) * alpha;
+        displayUserCoordsRef.current = [nextLng, nextLat];
+        lastUserCoordsRef.current = displayUserCoordsRef.current;
+
+        // Shortest-angle interpolation for smooth heading rotation
+        let diff = ((targetHeadingRef.current - displayHeadingRef.current + 540) % 360) - 180;
+        if (Math.abs(diff) < 0.05) {
+          displayHeadingRef.current = targetHeadingRef.current;
+        } else {
+          displayHeadingRef.current = (displayHeadingRef.current + diff * alpha + 360) % 360;
+        }
+        userHeadingRef.current = displayHeadingRef.current;
+
+        if (userMarkerRef.current) {
+          userMarkerRef.current.setLngLat(displayUserCoordsRef.current);
+          userMarkerRef.current.setRotation(displayHeadingRef.current);
+          syncMarkerElevations();
+        }
+
+        if (followLocationRef.current && now >= followPauseUntilRef.current) {
+          map.jumpTo({ center: displayUserCoordsRef.current });
+        }
+      }
+
+      smoothRafRef.current = window.requestAnimationFrame(step);
+    };
+
+    smoothRafRef.current = window.requestAnimationFrame(step);
+  }, [syncMarkerElevations]);
+
   const handleLocateMe = () => {
     const map = mapRef.current;
     if (!('geolocation' in navigator)) {
@@ -436,10 +500,15 @@ export default function App() {
       return;
     }
 
-    // Already tracking: smoothly re-center on latest live coordinate
-    if (watchIdRef.current !== null && lastUserCoordsRef.current && map) {
+    followLocationRef.current = true;
+    setTrackingLocation(true);
+
+    // Already tracking: smoothly re-center on latest live coordinate and resume continuous follow
+    if (watchIdRef.current !== null && targetUserCoordsRef.current && map) {
+      followPauseUntilRef.current = performance.now() + 720;
+      startSmoothFollowLoop();
       map.flyTo({
-        center: lastUserCoordsRef.current,
+        center: targetUserCoordsRef.current,
         zoom: Math.max(map.getZoom(), 16),
         pitch: is3DRef.current ? DEFAULT_PITCH : 0,
         duration: 700,
@@ -463,8 +532,7 @@ export default function App() {
             heading = (360 - e.alpha) % 360;
           }
           if (heading !== null) {
-            userHeadingRef.current = heading;
-            userMarkerRef.current?.setRotation(heading);
+            targetHeadingRef.current = heading;
           }
         };
         orientationListenerRef.current = onOrientation;
@@ -497,9 +565,14 @@ export default function App() {
     watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
         const coords: [number, number] = [pos.coords.longitude, pos.coords.latitude];
-        lastUserCoordsRef.current = coords;
+        targetUserCoordsRef.current = coords;
         const currentMap = mapRef.current;
         if (!currentMap) return;
+
+        if (!displayUserCoordsRef.current) {
+          displayUserCoordsRef.current = [...coords];
+          lastUserCoordsRef.current = displayUserCoordsRef.current;
+        }
 
         if (!userMarkerRef.current) {
           userMarkerRef.current = new maplibregl.Marker({
@@ -507,23 +580,20 @@ export default function App() {
             rotationAlignment: 'map',
             pitchAlignment: 'map',
           })
-            .setLngLat(coords)
-            .setRotation(userHeadingRef.current)
+            .setLngLat(displayUserCoordsRef.current)
+            .setRotation(displayHeadingRef.current)
             .addTo(currentMap);
-        } else {
-          userMarkerRef.current.setLngLat(coords);
         }
-        syncMarkerElevations();
 
         if (typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading)) {
-          userHeadingRef.current = pos.coords.heading;
-          userMarkerRef.current.setRotation(pos.coords.heading);
+          targetHeadingRef.current = pos.coords.heading;
         }
 
-        setTrackingLocation(true);
+        startSmoothFollowLoop();
 
         if (isFirstFix) {
           isFirstFix = false;
+          followPauseUntilRef.current = performance.now() + 920;
           currentMap.flyTo({
             center: coords,
             zoom: Math.max(currentMap.getZoom(), 16),
@@ -540,13 +610,14 @@ export default function App() {
             navigator.geolocation.clearWatch(watchIdRef.current);
             watchIdRef.current = null;
           }
+          followLocationRef.current = false;
           setTrackingLocation(false);
           showToast(tRef.current.toastGeoDenied);
         } else {
           showToast(tRef.current.toastGeoUnavailable);
         }
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 3000 },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 1500 },
     );
   };
 
