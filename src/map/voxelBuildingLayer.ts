@@ -97,6 +97,7 @@ uniform sampler2D u_atlasTex;
 uniform float u_tileCount;
 uniform float u_opacity;
 uniform float u_mipLevel;
+uniform float u_flat2D;
 varying vec3 v_meta;
 varying float v_shade;
 varying vec2 v_blockUV;
@@ -203,6 +204,25 @@ void main() {
   float style = v_meta.x;
   float isRoof = v_meta.y;
   float bh = v_meta.z;
+
+  if (u_flat2D > 0.5) {
+    vec3 mapCol;
+    if (style < 0.5) mapCol = vec3(0.506, 0.337, 0.192);      // spruce roof (cottage)
+    else if (style < 1.5) mapCol = vec3(0.286, 0.286, 0.310); // deepslate roof (mansion)
+    else if (style < 2.5) mapCol = vec3(0.600, 0.325, 0.243); // brick/terracotta roof (villa)
+    else if (style < 3.5) mapCol = vec3(0.520, 0.520, 0.520); // stone/concrete mid-rise
+    else if (style < 4.5) mapCol = vec3(0.365, 0.435, 0.502); // modern glass/concrete tower
+    else if (style < 5.5) mapCol = vec3(0.275, 0.314, 0.365); // skyscraper
+    else if (style < 6.5) mapCol = vec3(0.340, 0.340, 0.365); // palace
+    else if (style < 7.5) mapCol = vec3(0.620, 0.290, 0.240); // iron/terracotta landmark
+    else if (style < 8.5) mapCol = vec3(0.969, 0.914, 0.639); // sandstone pyramid
+    else mapCol = vec3(0.320, 0.380, 0.450);                  // glass landmark tower
+
+    float h = fract(sin(dot(floor(v_blockUV), vec2(127.1, 311.7))) * 43758.5453);
+    float shade = h > 0.78 ? 1.000 : (h < 0.20 ? 0.780 : 0.880);
+    gl_FragColor = vec4(mapCol * shade * u_opacity, u_opacity);
+    return;
+  }
 
   float tileId = pickModularTile(style, isRoof, bh, v_blockUV);
   vec2 tileUV = vec2(
@@ -533,6 +553,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
   let uTileCountLoc: WebGLUniformLocation | null = null;
   let uOpacityLoc: WebGLUniformLocation | null = null;
   let uMipLevelLoc: WebGLUniformLocation | null = null;
+  let uFlat2DLoc: WebGLUniformLocation | null = null;
 
   let atlasReady = false;
   let pendingAtlasData: Uint8Array | null = null;
@@ -595,7 +616,11 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     if (!meshActive) return false;
     const zoom = map.getZoom();
     if (zoom < MIN_BUILDING_ZOOM) return false;
-    const desiredStep = zoom >= 15.6 ? 1 : 2;
+    const desiredStep = flat2D
+      ? Math.pow(2, Math.max(0, Math.round(17 - zoom)))
+      : zoom >= 15.6
+        ? 1
+        : 2;
     if (desiredStep !== gridBaseStep) return false;
 
     const bounds = map.getBounds();
@@ -622,7 +647,11 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       return;
     }
 
-    const baseStep = zoom >= 15.6 ? 1 : 2;
+    const baseStep = flat2D
+      ? Math.pow(2, Math.max(0, Math.round(17 - zoom)))
+      : zoom >= 15.6
+        ? 1
+        : 2;
     let cellStep = baseStep;
 
     const bounds = map.getBounds();
@@ -914,6 +943,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       gl.uniform1f(uTileCountLoc, BUILDING_ATLAS_COUNT);
       gl.uniform1f(uOpacityLoc, opacity);
       gl.uniform1f(uMipLevelLoc, mipLevel);
+      gl.uniform1f(uFlat2DLoc, flat2D ? 1.0 : 0.0);
 
       gl.activeTexture(gl.TEXTURE0);
       if (atlasTex) {

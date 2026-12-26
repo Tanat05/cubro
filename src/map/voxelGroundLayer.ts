@@ -329,8 +329,8 @@ function lngLatToBlock(lng: number, lat: number): [number, number] {
 
 function pickCellStep(zoom: number, is2D: boolean): number {
   if (is2D) {
-    // 2D Minecraft filled_map mode: finer ~2 CSS px per map pixel so locations stay readable on zoom-out
-    return Math.pow(2, Math.max(0, Math.round(19 - zoom)));
+    // 2D Minecraft filled_map mode: crisp ~2 CSS px per map pixel at any zoom level
+    return Math.pow(2, Math.max(0, Math.round(17 - zoom)));
   }
   // 3D mode: always lock ground blocks to 1m × 1m world scale (mipmap handles distance)
   return 1;
