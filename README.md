@@ -11,9 +11,29 @@
 
 <p align="center">
   <a href="https://tanat05.github.io/cubro/"><img alt="Live Demo" src="https://img.shields.io/badge/demo-GitHub%20Pages-03C75A?style=flat-square" /></a>
-  <a href="https://github.com/Tanat05/cubro/releases"><img alt="Releases" src="https://img.shields.io/badge/release-v0.15.0-191F28?style=flat-square" /></a>
+  <a href="https://github.com/Tanat05/cubro/releases"><img alt="Releases" src="https://img.shields.io/badge/release-v0.15.3-191F28?style=flat-square" /></a>
   <img alt="Languages" src="https://img.shields.io/badge/i18n-EN%20%7C%20KO%20%7C%20JA-03C75A?style=flat-square" />
 </p>
+
+---
+
+## Promo Video
+
+<p align="center">
+  <img src="./docs/media/cubro-promo.gif" alt="Cubro Promo Video" width="760" />
+</p>
+
+<p align="center">
+  <a href="./docs/media/cubro-promo.mp4">Download / Watch HD Promo Video (MP4)</a>
+</p>
+
+---
+
+## Screenshots
+
+| 3D Voxel City | 2D `filled_map` Mode | Settings &amp; Multi-Language UI |
+| :---: | :---: | :---: |
+| ![3D Voxel City](./docs/media/cubro-3d-city.png) | ![2D Filled Map](./docs/media/cubro-2d-map.png) | ![Settings & Multi-Language UI](./docs/media/cubro-ui.png) |
 
 ---
 
