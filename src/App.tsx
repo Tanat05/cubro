@@ -47,6 +47,31 @@ const DEFAULT_PITCH = 45;
 
 type BottomPanel = 'search' | 'route' | 'settings' | null;
 
+function createMinecraftMapPointerElement(): HTMLDivElement {
+  const el = document.createElement('div');
+  el.className = 'user-location-marker';
+  el.innerHTML = `<svg viewBox="0 0 7 9" width="24" height="30" shape-rendering="crispEdges" aria-hidden="true">
+    <rect x="3" y="0" width="1" height="1" fill="#111111" />
+    <rect x="2" y="1" width="1" height="2" fill="#111111" />
+    <rect x="4" y="1" width="1" height="2" fill="#111111" />
+    <rect x="1" y="3" width="1" height="2" fill="#111111" />
+    <rect x="5" y="3" width="1" height="2" fill="#111111" />
+    <rect x="0" y="5" width="1" height="3" fill="#111111" />
+    <rect x="6" y="5" width="1" height="3" fill="#111111" />
+    <rect x="1" y="8" width="1" height="1" fill="#111111" />
+    <rect x="5" y="8" width="1" height="1" fill="#111111" />
+    <rect x="2" y="7" width="1" height="1" fill="#111111" />
+    <rect x="4" y="7" width="1" height="1" fill="#111111" />
+    <rect x="3" y="6" width="1" height="1" fill="#111111" />
+    <rect x="3" y="1" width="1" height="5" fill="#FFFFFF" />
+    <rect x="2" y="3" width="1" height="4" fill="#FFFFFF" />
+    <rect x="1" y="5" width="1" height="3" fill="#FFFFFF" />
+    <rect x="4" y="3" width="1" height="4" fill="#E5E7EB" />
+    <rect x="5" y="5" width="1" height="3" fill="#D1D5DB" />
+  </svg>`;
+  return el;
+}
+
 export default function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -55,6 +80,10 @@ export default function App() {
   const styleLoadedRef = useRef(false);
   const userMarkerRef = useRef<Marker | null>(null);
   const searchMarkerRef = useRef<Marker | null>(null);
+  const watchIdRef = useRef<number | null>(null);
+  const lastUserCoordsRef = useRef<[number, number] | null>(null);
+  const userHeadingRef = useRef<number>(0);
+  const orientationListenerRef = useRef<((e: DeviceOrientationEvent) => void) | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -62,6 +91,7 @@ export default function App() {
   const is3DRef = useRef(true);
   is3DRef.current = is3D;
   const [bearing, setBearing] = useState(0);
+  const [trackingLocation, setTrackingLocation] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const [packModalOpen, setPackModalOpen] = useState(false);
@@ -191,6 +221,15 @@ export default function App() {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
+      if (watchIdRef.current !== null && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      if (orientationListenerRef.current) {
+        window.removeEventListener('deviceorientationabsolute', orientationListenerRef.current);
+        window.removeEventListener('deviceorientation', orientationListenerRef.current);
+        orientationListenerRef.current = null;
+      }
       styleLoadedRef.current = false;
       voxelBuildingRef.current?.destroy();
       voxelBuildingRef.current = null;
@@ -302,44 +341,122 @@ export default function App() {
   };
 
   const handleLocateMe = () => {
+    const map = mapRef.current;
     if (!('geolocation' in navigator)) {
       showToast('이 브라우저에서는 위치 기능을 지원하지 않아요');
       return;
     }
 
-    navigator.geolocation.getCurrentPosition(
+    // Already tracking: smoothly re-center on latest live coordinate
+    if (watchIdRef.current !== null && lastUserCoordsRef.current && map) {
+      map.flyTo({
+        center: lastUserCoordsRef.current,
+        zoom: Math.max(map.getZoom(), 16),
+        pitch: is3DRef.current ? DEFAULT_PITCH : 0,
+        duration: 700,
+        essential: true,
+      });
+      return;
+    }
+
+    // Attach compass orientation listener (iOS Safari requires user-gesture permission)
+    if (!orientationListenerRef.current && typeof window !== 'undefined') {
+      const attachOrientation = () => {
+        const onOrientation = (e: DeviceOrientationEvent) => {
+          const withWebkit = e as DeviceOrientationEvent & { webkitCompassHeading?: number };
+          let heading: number | null = null;
+          if (
+            typeof withWebkit.webkitCompassHeading === 'number' &&
+            Number.isFinite(withWebkit.webkitCompassHeading)
+          ) {
+            heading = withWebkit.webkitCompassHeading;
+          } else if (typeof e.alpha === 'number' && Number.isFinite(e.alpha)) {
+            heading = (360 - e.alpha) % 360;
+          }
+          if (heading !== null) {
+            userHeadingRef.current = heading;
+            userMarkerRef.current?.setRotation(heading);
+          }
+        };
+        orientationListenerRef.current = onOrientation;
+        window.addEventListener('deviceorientationabsolute', onOrientation);
+        window.addEventListener('deviceorientation', onOrientation);
+      };
+
+      const devOrient = (
+        typeof DeviceOrientationEvent !== 'undefined'
+          ? (DeviceOrientationEvent as unknown as {
+              requestPermission?: () => Promise<'granted' | 'denied'>;
+            })
+          : null
+      );
+      if (devOrient && typeof devOrient.requestPermission === 'function') {
+        devOrient
+          .requestPermission()
+          .then((res) => {
+            if (res === 'granted') attachOrientation();
+          })
+          .catch(() => {
+            // Compass permission denied or unavailable; GPS heading still works
+          });
+      } else {
+        attachOrientation();
+      }
+    }
+
+    let isFirstFix = true;
+    watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
         const coords: [number, number] = [pos.coords.longitude, pos.coords.latitude];
-        const map = mapRef.current;
-        if (!map) return;
+        lastUserCoordsRef.current = coords;
+        const currentMap = mapRef.current;
+        if (!currentMap) return;
 
         if (!userMarkerRef.current) {
-          const el = document.createElement('div');
-          el.className = 'user-location-marker';
-          userMarkerRef.current = new maplibregl.Marker({ element: el })
+          userMarkerRef.current = new maplibregl.Marker({
+            element: createMinecraftMapPointerElement(),
+            rotationAlignment: 'map',
+            pitchAlignment: 'map',
+          })
             .setLngLat(coords)
-            .addTo(map);
+            .setRotation(userHeadingRef.current)
+            .addTo(currentMap);
         } else {
           userMarkerRef.current.setLngLat(coords);
         }
 
-        map.flyTo({
-          center: coords,
-          zoom: Math.max(map.getZoom(), 16),
-          pitch: is3D ? DEFAULT_PITCH : 0,
-          duration: 900,
-          essential: true,
-        });
-        showToast('현재 위치로 이동했어요');
+        if (typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading)) {
+          userHeadingRef.current = pos.coords.heading;
+          userMarkerRef.current.setRotation(pos.coords.heading);
+        }
+
+        setTrackingLocation(true);
+
+        if (isFirstFix) {
+          isFirstFix = false;
+          currentMap.flyTo({
+            center: coords,
+            zoom: Math.max(currentMap.getZoom(), 16),
+            pitch: is3DRef.current ? DEFAULT_PITCH : 0,
+            duration: 900,
+            essential: true,
+          });
+          showToast('실시간 위치·방향 추적을 시작했어요');
+        }
       },
       (err) => {
         if (err.code === err.PERMISSION_DENIED) {
+          if (watchIdRef.current !== null) {
+            navigator.geolocation.clearWatch(watchIdRef.current);
+            watchIdRef.current = null;
+          }
+          setTrackingLocation(false);
           showToast('현재 위치를 쓰려면 위치 권한이 필요해요');
         } else {
           showToast('위치를 확인하지 못했어요. 잠시 후 다시 시도해 주세요');
         }
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 3000 },
     );
   };
 
@@ -580,10 +697,10 @@ export default function App() {
         <button
           id="btn-locate-me"
           type="button"
-          className="ctrl-btn solo"
+          className={`ctrl-btn solo ${trackingLocation ? 'active' : ''}`}
           onClick={handleLocateMe}
-          title="내 위치"
-          aria-label="내 위치"
+          title={trackingLocation ? '내 위치 추적 중' : '내 위치'}
+          aria-label={trackingLocation ? '내 위치 추적 중' : '내 위치'}
         >
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="7" />

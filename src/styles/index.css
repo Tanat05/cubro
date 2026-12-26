@@ -211,14 +211,15 @@ body,
   pointer-events: none;
 }
 
-/* User location dot marker */
+/* Minecraft in-game map white player pointer marker */
 .user-location-marker {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--color-primary);
-  border: 3px solid #ffffff;
-  box-shadow: 0 2px 8px rgba(3, 199, 90, 0.45), 0 0 0 6px rgba(3, 199, 90, 0.18);
+  width: 26px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.38));
+  pointer-events: none;
 }
 
 /* Subtle MapLibre attribution */
