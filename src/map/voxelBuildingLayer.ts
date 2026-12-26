@@ -445,7 +445,7 @@ function buildBuildingMesh(
       const y1 = (cy + 1) * stepM;
       const groundElev = elevGrid ? elevGrid[rowOff + cx] : 0;
       const zBase = (groundElev + bankOffset) * invWorld;
-      const zTop = flat2D ? 0.000001 : zBase + bh * invWorld;
+      const zTop = flat2D ? 0 : zBase + bh * invWorld;
 
       const u0 = uOff + cx * cellStep;
       const u1 = uOff + (cx + 1) * cellStep;
