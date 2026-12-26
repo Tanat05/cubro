@@ -4,14 +4,16 @@ import type {
   Map as MapLibreMap,
 } from 'maplibre-gl';
 import {
-  getDefaultBlockTextureUrl,
   type BlockKey,
   type LoadedTexturePack,
 } from '../textures/texturePackStore';
 import {
   GROUND_QUERY_LAYER_IDS,
+  MIP_ATLAS_HEIGHT,
+  MIP_TILE_PX,
   ROAD_QUERY_LAYER_ID,
-  loadBlockImageData,
+  SAMPLE_MIP_ATLAS_GLSL,
+  buildMipmappedAtlas,
 } from './groundTextures';
 
 export const VOXEL_GROUND_LAYER_ID = 'cubro-voxel-ground';
@@ -22,7 +24,6 @@ export const VOXEL_GROUND_LAYER_ID = 'cubro-voxel-ground';
  */
 const WORLD_BLOCKS = 33554432;
 const MAX_GRID_DIM = 768;
-const TILE_PX = 16;
 
 const ID_GRASS = 0;
 const ID_OAK_LEAVES = 1;
@@ -111,9 +112,12 @@ uniform float u_cellStep;
 uniform float u_blockCount;
 uniform float u_opacity;
 uniform float u_passMode; // 0.0 = land only, 1.0 = water only
-uniform float u_detailBlend; // 0.0 = Minecraft filled_map palette, 1.0 = 16px block textures
+uniform float u_is2DMap; // 1.0 = 2D Minecraft filled_map mode, 0.0 = 3D mipmapped world blocks
+uniform float u_mipLevel; // 0.0 (16×16 sharp) → 4.0 (1×1 smooth average)
 uniform vec2 u_gridParity; // Global cell origin parity (0 or 1) to lock checkerboard to world coords
 varying vec2 v_localBlock;
+
+${SAMPLE_MIP_ATLAS_GLSL}
 
 vec3 minecraftMapColor(float blockId, vec2 cellIdx, vec2 gridParity) {
   float checker = mod(cellIdx.x + cellIdx.y + gridParity.x + gridParity.y, 2.0);
@@ -139,17 +143,14 @@ void main() {
   if (u_passMode < 0.5 && isWater) discard;
   if (u_passMode >= 0.5 && !isWater) discard;
 
-  vec3 mapColor = minecraftMapColor(blockId, clampedIdx, u_gridParity);
-  vec3 rgb = mapColor;
-
-  if (u_detailBlend > 0.001) {
-    // World-locked 1m × 1m UV — never locked to screen pixels
+  vec3 rgb;
+  if (u_is2DMap > 0.5) {
+    rgb = minecraftMapColor(blockId, clampedIdx, u_gridParity);
+  } else {
+    // 3D mode: always world-locked 1m × 1m blocks filtered through Minecraft mip pyramid
     vec2 blockUV = fract(v_localBlock);
-    vec2 tileUV = clamp(blockUV, vec2(0.01), vec2(0.99));
-    vec2 atlasUV = vec2((blockId + tileUV.x) / u_blockCount, tileUV.y);
-    vec4 texColor = texture2D(u_atlasTex, atlasUV);
-    vec3 blockRgb = isWater ? texColor.rgb * 0.96 : texColor.rgb;
-    rgb = mix(mapColor, blockRgb, u_detailBlend);
+    vec4 texColor = sampleMipAtlas(u_atlasTex, blockId, blockUV, u_blockCount, u_mipLevel);
+    rgb = isWater ? texColor.rgb * 0.96 : texColor.rgb;
   }
 
   // Premultiplied alpha to match MapLibre's default blend mode
@@ -181,17 +182,18 @@ uniform sampler2D u_atlasTex;
 uniform float u_blockCount;
 uniform float u_cellStep;
 uniform float u_opacity;
+uniform float u_mipLevel;
 varying vec2 v_uv;
 varying float v_tile;
 varying float v_shade;
 
+${SAMPLE_MIP_ATLAS_GLSL}
+
 void main() {
   float tileU = u_cellStep <= 1.01
-    ? clamp(v_uv.x, 0.01, 0.99)
-    : clamp(fract(v_uv.x * u_cellStep), 0.01, 0.99);
-  float tileV = clamp(v_uv.y, 0.01, 0.99);
-  vec2 atlasUV = vec2((v_tile + tileU) / u_blockCount, tileV);
-  vec4 texColor = texture2D(u_atlasTex, atlasUV);
+    ? v_uv.x
+    : fract(v_uv.x * u_cellStep);
+  vec4 texColor = sampleMipAtlas(u_atlasTex, v_tile, vec2(tileU, v_uv.y), u_blockCount, u_mipLevel);
   vec3 rgb = texColor.rgb * v_shade;
   gl_FragColor = vec4(rgb * u_opacity, u_opacity);
 }
@@ -254,24 +256,21 @@ function lngLatToBlock(lng: number, lat: number): [number, number] {
   return [x * WORLD_BLOCKS, y * WORLD_BLOCKS];
 }
 
-function pickCellStep(zoom: number): number {
-  if (zoom >= 14.8) return 1; // Exact 1m × 1m blocks in close-up view
-  // Keep each Minecraft filled_map pixel roughly ~4 CSS px regardless of zoom-out level
-  return Math.pow(2, Math.max(0, Math.round(18 - zoom)));
+function pickCellStep(zoom: number, is2D: boolean): number {
+  if (is2D) {
+    // 2D Minecraft filled_map mode: constant ~4 CSS px per map pixel at any zoom level
+    return Math.pow(2, Math.max(0, Math.round(18 - zoom)));
+  }
+  // 3D mode: always lock ground blocks to 1m × 1m world scale (mipmap handles distance)
+  return 1;
 }
 
 function computeOpacity(_zoom: number): number {
   return 1.0;
 }
 
-/**
- * Smoothly transitions from Minecraft `filled_map` flat pixel palette (zoom <= 14.8)
- * to crisp 16×16 world-locked block textures (zoom >= 16.0) to prevent moiré noise.
- */
-function computeDetailBlend(zoom: number): number {
-  if (zoom <= 14.8) return 0;
-  if (zoom >= 16.0) return 1;
-  return (zoom - 14.8) / (16.0 - 14.8);
+function computeMipLevel(zoom: number): number {
+  return Math.max(0, Math.min(4, Math.log2(16 / Math.pow(2, zoom - 16))));
 }
 
 function urbanBlockId(cls: string): number {
@@ -408,6 +407,7 @@ export interface VoxelGroundController {
   updateAtlas: (customPack: LoadedTexturePack | null) => Promise<void>;
   setWaterDepthEnabled: (enabled: boolean) => void;
   setBlockRoadsEnabled: (enabled: boolean) => void;
+  setFlat2D: (flat: boolean) => void;
   invalidate: () => void;
   destroy: () => void;
 }
@@ -434,7 +434,8 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   let gUBlockCountLoc: WebGLUniformLocation | null = null;
   let gUOpacityLoc: WebGLUniformLocation | null = null;
   let gUPassModeLoc: WebGLUniformLocation | null = null;
-  let gUDetailBlendLoc: WebGLUniformLocation | null = null;
+  let gUIs2DMapLoc: WebGLUniformLocation | null = null;
+  let gUMipLevelLoc: WebGLUniformLocation | null = null;
   let gUGridParityLoc: WebGLUniformLocation | null = null;
 
   // Wall shader locations
@@ -447,11 +448,13 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   let wUBlockCountLoc: WebGLUniformLocation | null = null;
   let wUCellStepLoc: WebGLUniformLocation | null = null;
   let wUOpacityLoc: WebGLUniformLocation | null = null;
+  let wUMipLevelLoc: WebGLUniformLocation | null = null;
 
   let atlasReady = false;
   let pendingAtlasData: Uint8Array | null = null;
   let waterDepthEnabled = true;
   let blockRoadsEnabled = false;
+  let flat2D = false;
 
   let gridActive = false;
   let gridMinBx = 0;
@@ -487,8 +490,8 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       gl.TEXTURE_2D,
       0,
       gl.RGBA,
-      ATLAS_COUNT * TILE_PX,
-      TILE_PX,
+      ATLAS_COUNT * MIP_TILE_PX,
+      MIP_ATLAS_HEIGHT,
       0,
       gl.RGBA,
       gl.UNSIGNED_BYTE,
@@ -535,53 +538,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   };
 
   const updateAtlas = async (customPack: LoadedTexturePack | null): Promise<void> => {
-    const atlasWidth = ATLAS_COUNT * TILE_PX;
-    const buffer = new Uint8Array(atlasWidth * TILE_PX * 4);
-
-    await Promise.all(
-      ATLAS_KEYS.map(async (key, tileIdx) => {
-        let imgData: ImageData | null = null;
-        const primaryUrl = customPack?.textures[key] ?? getDefaultBlockTextureUrl(key);
-        try {
-          imgData = await loadBlockImageData(primaryUrl, TILE_PX);
-        } catch {
-          if (customPack?.textures[key]) {
-            try {
-              imgData = await loadBlockImageData(getDefaultBlockTextureUrl(key), TILE_PX);
-            } catch {
-              imgData = null;
-            }
-          }
-        }
-
-        if (!imgData) {
-          const [r, g, b] = ATLAS_FALLBACK_RGB[tileIdx] ?? [120, 176, 62];
-          for (let y = 0; y < TILE_PX; y++) {
-            for (let x = 0; x < TILE_PX; x++) {
-              const dst = (y * atlasWidth + (tileIdx * TILE_PX + x)) * 4;
-              buffer[dst] = r;
-              buffer[dst + 1] = g;
-              buffer[dst + 2] = b;
-              buffer[dst + 3] = 255;
-            }
-          }
-          return;
-        }
-
-        const src = imgData.data;
-        for (let y = 0; y < TILE_PX; y++) {
-          for (let x = 0; x < TILE_PX; x++) {
-            const sIdx = (y * TILE_PX + x) * 4;
-            const dIdx = (y * atlasWidth + (tileIdx * TILE_PX + x)) * 4;
-            buffer[dIdx] = src[sIdx];
-            buffer[dIdx + 1] = src[sIdx + 1];
-            buffer[dIdx + 2] = src[sIdx + 2];
-            buffer[dIdx + 3] = src[sIdx + 3];
-          }
-        }
-      }),
-    );
-
+    const buffer = await buildMipmappedAtlas(ATLAS_KEYS, ATLAS_FALLBACK_RGB, customPack);
     if (destroyed) return;
     pendingAtlasData = buffer;
     map.triggerRepaint();
@@ -590,7 +547,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   const isViewportInsideGrid = (): boolean => {
     if (!gridActive) return false;
     const zoom = map.getZoom();
-    const desiredStep = pickCellStep(zoom);
+    const desiredStep = pickCellStep(zoom, flat2D);
     if (desiredStep !== gridBaseStep) return false;
 
     const bounds = map.getBounds();
@@ -605,7 +562,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     if (destroyed || !offscreenCtx) return;
 
     const zoom = map.getZoom();
-    const baseStep = pickCellStep(zoom);
+    const baseStep = pickCellStep(zoom, flat2D);
     let cellStep = baseStep;
 
     const bounds = map.getBounds();
@@ -887,7 +844,8 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         gUBlockCountLoc = gl.getUniformLocation(groundProgram, 'u_blockCount');
         gUOpacityLoc = gl.getUniformLocation(groundProgram, 'u_opacity');
         gUPassModeLoc = gl.getUniformLocation(groundProgram, 'u_passMode');
-        gUDetailBlendLoc = gl.getUniformLocation(groundProgram, 'u_detailBlend');
+        gUIs2DMapLoc = gl.getUniformLocation(groundProgram, 'u_is2DMap');
+        gUMipLevelLoc = gl.getUniformLocation(groundProgram, 'u_mipLevel');
         gUGridParityLoc = gl.getUniformLocation(groundProgram, 'u_gridParity');
       }
 
@@ -902,6 +860,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         wUBlockCountLoc = gl.getUniformLocation(wallProgram, 'u_blockCount');
         wUCellStepLoc = gl.getUniformLocation(wallProgram, 'u_cellStep');
         wUOpacityLoc = gl.getUniformLocation(wallProgram, 'u_opacity');
+        wUMipLevelLoc = gl.getUniformLocation(wallProgram, 'u_mipLevel');
       }
 
       quadBuffer = gl.createBuffer();
@@ -980,8 +939,8 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       const zoom = map.getZoom();
       const opacity = computeOpacity(zoom);
       if (opacity <= 0.001) return;
-      const detailBlend = computeDetailBlend(zoom);
-      const useWaterDepth = waterDepthEnabled && zoom >= 14.5;
+      const mipLevel = computeMipLevel(zoom);
+      const useWaterDepth = !flat2D && waterDepthEnabled && zoom >= 14.5;
 
       const mainMatrix = options.defaultProjectionData?.mainMatrix;
       if (!mainMatrix) return;
@@ -1030,7 +989,8 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       gl.uniform1f(gUBlockCountLoc, ATLAS_COUNT);
       gl.uniform1f(gUOpacityLoc, opacity);
       gl.uniform1f(gUPassModeLoc, 0.0);
-      gl.uniform1f(gUDetailBlendLoc, detailBlend);
+      gl.uniform1f(gUIs2DMapLoc, flat2D ? 1.0 : 0.0);
+      gl.uniform1f(gUMipLevelLoc, mipLevel);
       gl.uniform2f(
         gUGridParityLoc,
         Math.floor(gridMinBx / gridCellStep) & 1,
@@ -1047,7 +1007,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.disableVertexAttribArray(gAUvLoc);
 
-      // Pass 3: 1m vertical shoreline cliff walls (skipped when zoomed out to prevent flicker)
+      // Pass 3: 1m vertical shoreline cliff walls (skipped in 2D map mode or when zoomed out)
       if (useWaterDepth && wallProgram && wallBuffer && wallVertexCount > 0) {
         gl.useProgram(wallProgram);
         gl.bindBuffer(gl.ARRAY_BUFFER, wallBuffer);
@@ -1066,6 +1026,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         gl.uniform1f(wUBlockCountLoc, ATLAS_COUNT);
         gl.uniform1f(wUCellStepLoc, gridCellStep);
         gl.uniform1f(wUOpacityLoc, opacity);
+        gl.uniform1f(wUMipLevelLoc, mipLevel);
 
         gl.drawArrays(gl.TRIANGLES, 0, wallVertexCount);
 
@@ -1091,6 +1052,13 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   const setBlockRoadsEnabled = (enabled: boolean): void => {
     if (blockRoadsEnabled === enabled) return;
     blockRoadsEnabled = enabled;
+    scheduleRebuild(0);
+    map.triggerRepaint();
+  };
+
+  const setFlat2D = (next: boolean): void => {
+    if (flat2D === next) return;
+    flat2D = next;
     scheduleRebuild(0);
     map.triggerRepaint();
   };
@@ -1129,6 +1097,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     updateAtlas,
     setWaterDepthEnabled,
     setBlockRoadsEnabled,
+    setFlat2D,
     invalidate,
     destroy,
   };

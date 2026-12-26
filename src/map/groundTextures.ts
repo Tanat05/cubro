@@ -113,6 +113,145 @@ export async function registerGroundTextures(
   );
 }
 
+export const MIP_TILE_PX = 16;
+export const MIP_ATLAS_HEIGHT = 32;
+
+const MIP_LEVELS: ReadonlyArray<{ size: number; yOff: number }> = [
+  { size: 16, yOff: 0 }, // rows 0..15
+  { size: 8, yOff: 16 }, // rows 16..23
+  { size: 4, yOff: 24 }, // rows 24..27
+  { size: 2, yOff: 28 }, // rows 28..29
+  { size: 1, yOff: 30 }, // row 30
+];
+
+/**
+ * Shared GLSL ES 1.00 helper that samples a 5-level per-tile mipmap pyramid
+ * packed vertically into a (tileCount * 16) × 32 RGBA texture with GL_NEAREST.
+ * Strictly samples texel centers per level so adjacent tiles and mip bands never bleed.
+ */
+export const SAMPLE_MIP_ATLAS_GLSL = `
+vec4 sampleMipLevel(sampler2D atlas, float tileId, vec2 tileUV, float tileCount, float level) {
+  float sz = 16.0;
+  float yOff = 0.0;
+  if (level >= 3.5) {
+    sz = 1.0;
+    yOff = 30.0;
+  } else if (level >= 2.5) {
+    sz = 2.0;
+    yOff = 28.0;
+  } else if (level >= 1.5) {
+    sz = 4.0;
+    yOff = 24.0;
+  } else if (level >= 0.5) {
+    sz = 8.0;
+    yOff = 16.0;
+  }
+  vec2 px = floor(clamp(tileUV, vec2(0.0), vec2(0.9999)) * sz) + 0.5;
+  float u = (tileId * 16.0 + px.x) / (tileCount * 16.0);
+  float v = (yOff + px.y) / 32.0;
+  return texture2D(atlas, vec2(u, v));
+}
+
+vec4 sampleMipAtlas(sampler2D atlas, float tileId, vec2 tileUV, float tileCount, float mipLevel) {
+  float clamped = clamp(mipLevel, 0.0, 4.0);
+  float lo = floor(clamped);
+  float hi = min(4.0, lo + 1.0);
+  vec4 c0 = sampleMipLevel(atlas, tileId, tileUV, tileCount, lo);
+  vec4 c1 = sampleMipLevel(atlas, tileId, tileUV, tileCount, hi);
+  return mix(c0, c1, fract(clamped));
+}
+`;
+
+/**
+ * Builds a (keys.length * 16) × 32 RGBA buffer containing a per-tile
+ * 5-level box-filtered mipmap pyramid (16×16 → 8×8 → 4×4 → 2×2 → 1×1),
+ * matching Minecraft Java Edition's distant-block mipmap filtering.
+ */
+export async function buildMipmappedAtlas(
+  keys: readonly BlockKey[],
+  fallbackRgb: readonly (readonly [number, number, number])[],
+  customPack: LoadedTexturePack | null,
+): Promise<Uint8Array> {
+  const atlasWidth = keys.length * MIP_TILE_PX;
+  const buffer = new Uint8Array(atlasWidth * MIP_ATLAS_HEIGHT * 4);
+
+  await Promise.all(
+    keys.map(async (key, tileIdx) => {
+      let imgData: ImageData | null = null;
+      const primaryUrl = customPack?.textures[key] ?? getDefaultBlockTextureUrl(key);
+      try {
+        imgData = await loadBlockImageData(primaryUrl, MIP_TILE_PX);
+      } catch {
+        if (customPack?.textures[key]) {
+          try {
+            imgData = await loadBlockImageData(getDefaultBlockTextureUrl(key), MIP_TILE_PX);
+          } catch {
+            imgData = null;
+          }
+        }
+      }
+
+      // Populate level 0 (16×16)
+      const colStart = tileIdx * MIP_TILE_PX;
+      if (imgData) {
+        const src = imgData.data;
+        for (let y = 0; y < MIP_TILE_PX; y++) {
+          for (let x = 0; x < MIP_TILE_PX; x++) {
+            const sIdx = (y * MIP_TILE_PX + x) * 4;
+            const dIdx = (y * atlasWidth + (colStart + x)) * 4;
+            buffer[dIdx] = src[sIdx];
+            buffer[dIdx + 1] = src[sIdx + 1];
+            buffer[dIdx + 2] = src[sIdx + 2];
+            buffer[dIdx + 3] = src[sIdx + 3];
+          }
+        }
+      } else {
+        const [r, g, b] = fallbackRgb[tileIdx] ?? [140, 140, 140];
+        for (let y = 0; y < MIP_TILE_PX; y++) {
+          for (let x = 0; x < MIP_TILE_PX; x++) {
+            const dIdx = (y * atlasWidth + (colStart + x)) * 4;
+            buffer[dIdx] = r;
+            buffer[dIdx + 1] = g;
+            buffer[dIdx + 2] = b;
+            buffer[dIdx + 3] = 255;
+          }
+        }
+      }
+
+      // Generate mip levels 1..4 by exact 2×2 box averaging strictly within this tile
+      for (let lvl = 1; lvl < MIP_LEVELS.length; lvl++) {
+        const prev = MIP_LEVELS[lvl - 1];
+        const curr = MIP_LEVELS[lvl];
+        for (let y = 0; y < curr.size; y++) {
+          for (let x = 0; x < curr.size; x++) {
+            let rSum = 0;
+            let gSum = 0;
+            let bSum = 0;
+            let aSum = 0;
+            for (let dy = 0; dy < 2; dy++) {
+              for (let dx = 0; dx < 2; dx++) {
+                const pIdx =
+                  ((prev.yOff + y * 2 + dy) * atlasWidth + (colStart + x * 2 + dx)) * 4;
+                rSum += buffer[pIdx];
+                gSum += buffer[pIdx + 1];
+                bSum += buffer[pIdx + 2];
+                aSum += buffer[pIdx + 3];
+              }
+            }
+            const dIdx = ((curr.yOff + y) * atlasWidth + (colStart + x)) * 4;
+            buffer[dIdx] = Math.round(rSum * 0.25);
+            buffer[dIdx + 1] = Math.round(gSum * 0.25);
+            buffer[dIdx + 2] = Math.round(bSum * 0.25);
+            buffer[dIdx + 3] = Math.round(aSum * 0.25);
+          }
+        }
+      }
+    }),
+  );
+
+  return buffer;
+}
+
 function detectVectorSourceId(map: MapLibreMap): string {
   const style = map.getStyle();
   if (!style) return 'openmaptiles';

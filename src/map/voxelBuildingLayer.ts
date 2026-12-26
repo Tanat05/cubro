@@ -4,11 +4,16 @@ import type {
   Map as MapLibreMap,
 } from 'maplibre-gl';
 import {
-  getDefaultBlockTextureUrl,
   type BlockKey,
   type LoadedTexturePack,
 } from '../textures/texturePackStore';
-import { BUILDING_QUERY_LAYER_ID, loadBlockImageData } from './groundTextures';
+import {
+  BUILDING_QUERY_LAYER_ID,
+  MIP_ATLAS_HEIGHT,
+  MIP_TILE_PX,
+  SAMPLE_MIP_ATLAS_GLSL,
+  buildMipmappedAtlas,
+} from './groundTextures';
 
 export const VOXEL_BUILDING_LAYER_ID = 'cubro-voxel-buildings';
 
@@ -20,7 +25,6 @@ const WORLD_BLOCKS = 33554432;
 const MAX_GRID_DIM = 512;
 const MIN_BUILDING_ZOOM = 14.5;
 const FADE_END_ZOOM = 15.1;
-const TILE_PX = 16;
 
 const BUILDING_ATLAS_KEYS: readonly BlockKey[] = [
   'cobblestone', // 0
@@ -83,27 +87,12 @@ precision highp float;
 uniform sampler2D u_atlasTex;
 uniform float u_tileCount;
 uniform float u_opacity;
-uniform float u_detailBlend;
+uniform float u_mipLevel;
 varying vec3 v_meta;
 varying float v_shade;
 varying vec2 v_blockUV;
 
-vec3 styleFallbackColor(float style, float isRoof) {
-  if (style < 0.5) {
-    // Villager Village house
-    return isRoof > 0.5 ? vec3(0.45, 0.33, 0.19) : vec3(0.76, 0.65, 0.46);
-  }
-  if (style < 1.5) {
-    // Modular Brick mid-rise
-    return isRoof > 0.5 ? vec3(0.42, 0.44, 0.46) : vec3(0.62, 0.41, 0.35);
-  }
-  if (style < 2.5) {
-    // Modern Concrete & Glass tower
-    return isRoof > 0.5 ? vec3(0.28, 0.30, 0.34) : vec3(0.78, 0.84, 0.88);
-  }
-  // Skyscraper with Glowstone crown
-  return isRoof > 0.5 ? vec3(0.22, 0.24, 0.28) : vec3(0.32, 0.36, 0.44);
-}
+${SAMPLE_MIP_ATLAS_GLSL}
 
 float pickModularTile(float style, float isRoof, float bh, vec2 blk) {
   float u = floor(blk.x);
@@ -152,28 +141,22 @@ void main() {
   float isRoof = v_meta.y;
   float bh = v_meta.z;
 
-  vec3 baseRgb = styleFallbackColor(style, isRoof);
-  vec3 rgb = baseRgb;
+  float tileId = pickModularTile(style, isRoof, bh, v_blockUV);
+  vec2 tileUV = vec2(
+    fract(v_blockUV.x),
+    isRoof > 0.5 ? fract(v_blockUV.y) : 1.0 - fract(v_blockUV.y)
+  );
+  vec4 texColor = sampleMipAtlas(u_atlasTex, tileId, tileUV, u_tileCount, u_mipLevel);
 
-  if (u_detailBlend > 0.001) {
-    float tileId = pickModularTile(style, isRoof, bh, v_blockUV);
-    float tx = clamp(fract(v_blockUV.x), 0.01, 0.99);
-    float ty = clamp(isRoof > 0.5 ? fract(v_blockUV.y) : 1.0 - fract(v_blockUV.y), 0.01, 0.99);
-    vec2 atlasUV = vec2((tileId + tx) / u_tileCount, ty);
-    vec4 texColor = texture2D(u_atlasTex, atlasUV);
-
-    // Slight warm tint on glass blocks so windows read clearly over concrete/planks
-    vec3 blockRgb = texColor.rgb;
-    if (abs(tileId - 7.0) < 0.5) {
-      blockRgb = mix(vec3(0.46, 0.72, 0.88), texColor.rgb, 0.75);
-    }
-
-    rgb = mix(baseRgb, blockRgb, u_detailBlend);
+  // Slight sky-blue tint on glass blocks so windows read cleanly over concrete/planks
+  vec3 rgb = texColor.rgb;
+  if (abs(tileId - 7.0) < 0.5) {
+    rgb = mix(vec3(0.46, 0.72, 0.88), texColor.rgb, 0.75);
   }
 
   // Subtle glowstone crown self-illumination on skyscrapers
   float shade = v_shade;
-  if (u_detailBlend > 0.001 && style >= 2.5 && isRoof < 0.5 && floor(v_blockUV.y) >= bh - 1.5) {
+  if (style >= 2.5 && isRoof < 0.5 && floor(v_blockUV.y) >= bh - 1.5) {
     shade = max(shade, 0.98);
   }
 
@@ -249,10 +232,8 @@ function computeBuildingOpacity(zoom: number): number {
   return (zoom - MIN_BUILDING_ZOOM) / (FADE_END_ZOOM - MIN_BUILDING_ZOOM);
 }
 
-function computeBuildingDetailBlend(zoom: number): number {
-  if (zoom <= 14.8) return 0;
-  if (zoom >= 15.8) return 1;
-  return (zoom - 14.8) / (15.8 - 14.8);
+function computeBuildingMipLevel(zoom: number): number {
+  return Math.max(0, Math.min(4, Math.log2(16 / Math.pow(2, zoom - 16))));
 }
 
 function extractBuildingHeight(props: Record<string, unknown>): number {
@@ -455,7 +436,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
   let uAtlasTexLoc: WebGLUniformLocation | null = null;
   let uTileCountLoc: WebGLUniformLocation | null = null;
   let uOpacityLoc: WebGLUniformLocation | null = null;
-  let uDetailBlendLoc: WebGLUniformLocation | null = null;
+  let uMipLevelLoc: WebGLUniformLocation | null = null;
 
   let atlasReady = false;
   let pendingAtlasData: Uint8Array | null = null;
@@ -492,8 +473,8 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       gl.TEXTURE_2D,
       0,
       gl.RGBA,
-      BUILDING_ATLAS_COUNT * TILE_PX,
-      TILE_PX,
+      BUILDING_ATLAS_COUNT * MIP_TILE_PX,
+      MIP_ATLAS_HEIGHT,
       0,
       gl.RGBA,
       gl.UNSIGNED_BYTE,
@@ -507,53 +488,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
   };
 
   const updateAtlas = async (customPack: LoadedTexturePack | null): Promise<void> => {
-    const atlasWidth = BUILDING_ATLAS_COUNT * TILE_PX;
-    const buffer = new Uint8Array(atlasWidth * TILE_PX * 4);
-
-    await Promise.all(
-      BUILDING_ATLAS_KEYS.map(async (key, tileIdx) => {
-        let imgData: ImageData | null = null;
-        const primaryUrl = customPack?.textures[key] ?? getDefaultBlockTextureUrl(key);
-        try {
-          imgData = await loadBlockImageData(primaryUrl, TILE_PX);
-        } catch {
-          if (customPack?.textures[key]) {
-            try {
-              imgData = await loadBlockImageData(getDefaultBlockTextureUrl(key), TILE_PX);
-            } catch {
-              imgData = null;
-            }
-          }
-        }
-
-        if (!imgData) {
-          const [r, g, b] = ATLAS_FALLBACK_RGB[tileIdx] ?? [160, 160, 160];
-          for (let y = 0; y < TILE_PX; y++) {
-            for (let x = 0; x < TILE_PX; x++) {
-              const dst = (y * atlasWidth + (tileIdx * TILE_PX + x)) * 4;
-              buffer[dst] = r;
-              buffer[dst + 1] = g;
-              buffer[dst + 2] = b;
-              buffer[dst + 3] = 255;
-            }
-          }
-          return;
-        }
-
-        const src = imgData.data;
-        for (let y = 0; y < TILE_PX; y++) {
-          for (let x = 0; x < TILE_PX; x++) {
-            const sIdx = (y * TILE_PX + x) * 4;
-            const dIdx = (y * atlasWidth + (tileIdx * TILE_PX + x)) * 4;
-            buffer[dIdx] = src[sIdx];
-            buffer[dIdx + 1] = src[sIdx + 1];
-            buffer[dIdx + 2] = src[sIdx + 2];
-            buffer[dIdx + 3] = src[sIdx + 3];
-          }
-        }
-      }),
-    );
-
+    const buffer = await buildMipmappedAtlas(BUILDING_ATLAS_KEYS, ATLAS_FALLBACK_RGB, customPack);
     if (destroyed) return;
     pendingAtlasData = buffer;
     map.triggerRepaint();
@@ -729,7 +664,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
         uAtlasTexLoc = gl.getUniformLocation(program, 'u_atlasTex');
         uTileCountLoc = gl.getUniformLocation(program, 'u_tileCount');
         uOpacityLoc = gl.getUniformLocation(program, 'u_opacity');
-        uDetailBlendLoc = gl.getUniformLocation(program, 'u_detailBlend');
+        uMipLevelLoc = gl.getUniformLocation(program, 'u_mipLevel');
       }
 
       vertexBuffer = gl.createBuffer();
@@ -779,7 +714,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
         pendingMesh = null;
       }
 
-      if (!visible || !meshActive || vertexCount === 0) return;
+      if (!atlasReady || !atlasTex || !visible || !meshActive || vertexCount === 0) return;
 
       const zoom = map.getZoom();
       const opacity = computeBuildingOpacity(zoom);
@@ -801,7 +736,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       shifted[14] = mainMatrix[2] * x0 + mainMatrix[6] * y0 + mainMatrix[14];
       shifted[15] = mainMatrix[3] * x0 + mainMatrix[7] * y0 + mainMatrix[15];
 
-      const detailBlend = atlasReady && atlasTex ? computeBuildingDetailBlend(zoom) : 0;
+      const mipLevel = computeBuildingMipLevel(zoom);
 
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
@@ -826,7 +761,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       gl.uniformMatrix4fv(uMatrixLoc, false, shifted);
       gl.uniform1f(uTileCountLoc, BUILDING_ATLAS_COUNT);
       gl.uniform1f(uOpacityLoc, opacity);
-      gl.uniform1f(uDetailBlendLoc, detailBlend);
+      gl.uniform1f(uMipLevelLoc, mipLevel);
 
       gl.activeTexture(gl.TEXTURE0);
       if (atlasTex) {

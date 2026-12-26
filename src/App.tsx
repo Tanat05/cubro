@@ -153,6 +153,7 @@ export default function App() {
       const controller = createVoxelGroundLayer(map);
       controller.setWaterDepthEnabled(settingsRef.current.waterDepth3D && is3DRef.current);
       controller.setBlockRoadsEnabled(settingsRef.current.blockRoads);
+      controller.setFlat2D(!is3DRef.current);
       voxelControllerRef.current = controller;
 
       if (!map.getLayer(VOXEL_GROUND_LAYER_ID)) {
@@ -231,6 +232,7 @@ export default function App() {
     const depthActive = settings.waterDepth3D && is3D;
     voxelControllerRef.current?.setWaterDepthEnabled(depthActive);
     voxelControllerRef.current?.setBlockRoadsEnabled(settings.blockRoads);
+    voxelControllerRef.current?.setFlat2D(!is3D);
     voxelBuildingRef.current?.setVisible(settings.showBuildings);
     voxelBuildingRef.current?.setFlat2D(!is3D);
     voxelBuildingRef.current?.setWaterDepthEnabled(depthActive);
