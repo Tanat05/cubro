@@ -176,10 +176,19 @@ export interface RouteCoord {
   label?: string;
 }
 
+export interface RouteStep {
+  maneuverType: string;
+  modifier: string;
+  roadName: string;
+  distanceMeters: number;
+  location: [number, number];
+}
+
 export interface RouteResult {
   distanceMeters: number;
   durationSeconds: number;
   geometry: GeoJSON.LineString;
+  steps: RouteStep[];
 }
 
 interface OsrmResponse {
@@ -188,6 +197,17 @@ interface OsrmResponse {
     distance: number;
     duration: number;
     geometry: GeoJSON.LineString;
+    legs?: Array<{
+      steps?: Array<{
+        distance: number;
+        name?: string;
+        maneuver: {
+          type: string;
+          modifier?: string;
+          location: [number, number];
+        };
+      }>;
+    }>;
   }>;
 }
 
@@ -195,12 +215,25 @@ const ROUTE_SOURCE_ID = 'cubro-route-source';
 const ROUTE_CASING_LAYER_ID = 'cubro-route-casing';
 const ROUTE_LINE_LAYER_ID = 'cubro-route-line';
 
+export function haversineMeters(a: [number, number], b: [number, number]): number {
+  const R = 6371000;
+  const toRad = Math.PI / 180;
+  const dLat = (b[1] - a[1]) * toRad;
+  const dLng = (b[0] - a[0]) * toRad;
+  const lat1 = a[1] * toRad;
+  const lat2 = b[1] * toRad;
+  const sinDLat = Math.sin(dLat / 2);
+  const sinDLng = Math.sin(dLng / 2);
+  const h = sinDLat * sinDLat + Math.cos(lat1) * Math.cos(lat2) * sinDLng * sinDLng;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
 export async function fetchRoute(
   from: RouteCoord,
   to: RouteCoord,
   mode: RouteMode,
 ): Promise<RouteResult> {
-  const url = `https://router.project-osrm.org/route/v1/${mode}/${from.lng},${from.lat};${to.lng},${to.lat}?overview=full&geometries=geojson`;
+  const url = `https://router.project-osrm.org/route/v1/${mode}/${from.lng},${from.lat};${to.lng},${to.lat}?overview=full&geometries=geojson&steps=true`;
   const res = await fetch(url, {
     headers: { Accept: 'application/json' },
   });
@@ -212,10 +245,23 @@ export async function fetchRoute(
   if (data.code !== 'Ok' || !first) {
     throw new Error('ROUTE_NOT_FOUND');
   }
+  const steps: RouteStep[] = [];
+  for (const leg of first.legs ?? []) {
+    for (const s of leg.steps ?? []) {
+      steps.push({
+        maneuverType: s.maneuver.type,
+        modifier: s.maneuver.modifier ?? '',
+        roadName: (s.name ?? '').trim(),
+        distanceMeters: s.distance,
+        location: s.maneuver.location,
+      });
+    }
+  }
   return {
     distanceMeters: first.distance,
     durationSeconds: first.duration,
     geometry: first.geometry,
+    steps,
   };
 }
 

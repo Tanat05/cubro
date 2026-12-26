@@ -30,6 +30,7 @@ import {
   clearRouteOnMap,
   fetchRoute,
   formatDistance,
+  haversineMeters,
   loadMapSettings,
   renderRouteOnMap,
   saveMapSettings,
@@ -47,6 +48,7 @@ import {
 } from './map/terrainElevation';
 import {
   formatDurationLocalized,
+  formatTurnInstruction,
   getTranslations,
   LANGUAGE_OPTIONS,
   loadLanguage,
@@ -145,6 +147,18 @@ export default function App() {
   const [routeLoading, setRouteLoading] = useState(false);
   const [routeResult, setRouteResult] = useState<RouteResult | null>(null);
 
+  // Live turn-by-turn navigation state
+  const [navigating, setNavigating] = useState(false);
+  const [navStepIndex, setNavStepIndex] = useState(0);
+  const [navDistanceToTurn, setNavDistanceToTurn] = useState<number>(0);
+  const [navVoiceEnabled, setNavVoiceEnabled] = useState(true);
+  const navVoiceRef = useRef(true);
+  navVoiceRef.current = navVoiceEnabled;
+  const navWatchIdRef = useRef<number | null>(null);
+  const lastSpokenStepRef = useRef<number>(-1);
+  const navStepIndexRef = useRef<number>(0);
+  navStepIndexRef.current = navStepIndex;
+
   const syncMarkerElevations = useCallback(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -220,7 +234,7 @@ export default function App() {
       zoom: 15.5,
       pitch: DEFAULT_PITCH,
       bearing: 0,
-      maxPitch: 70,
+      maxPitch: 60,
       attributionControl: { compact: true },
     });
 
@@ -279,6 +293,13 @@ export default function App() {
       if (watchIdRef.current !== null && 'geolocation' in navigator) {
         navigator.geolocation.clearWatch(watchIdRef.current);
         watchIdRef.current = null;
+      }
+      if (navWatchIdRef.current !== null && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(navWatchIdRef.current);
+        navWatchIdRef.current = null;
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
       }
       if (orientationListenerRef.current) {
         window.removeEventListener('deviceorientationabsolute', orientationListenerRef.current);
@@ -679,7 +700,157 @@ export default function App() {
     }
   };
 
+  const speakNav = useCallback((text: string) => {
+    if (!navVoiceRef.current) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = langRef.current === 'ko' ? 'ko-KR' : langRef.current === 'ja' ? 'ja-JP' : 'en-US';
+    utter.rate = 1.05;
+    window.speechSynthesis.speak(utter);
+  }, []);
+
+  const handleStopNavigation = useCallback(() => {
+    if (navWatchIdRef.current !== null && 'geolocation' in navigator) {
+      navigator.geolocation.clearWatch(navWatchIdRef.current);
+      navWatchIdRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setNavigating(false);
+    lastSpokenStepRef.current = -1;
+    showToast(tRef.current.navEnded);
+  }, [showToast]);
+
+  const handleStartNavigation = useCallback(() => {
+    if (!routeResult || routeResult.steps.length === 0) return;
+    const map = mapRef.current;
+    if (!('geolocation' in navigator)) {
+      showToast(tRef.current.toastGeoUnsupported);
+      return;
+    }
+
+    setActivePanel(null);
+    setNavigating(true);
+    setNavStepIndex(0);
+    navStepIndexRef.current = 0;
+    lastSpokenStepRef.current = -1;
+    const firstStep = routeResult.steps[0];
+    setNavDistanceToTurn(firstStep.distanceMeters);
+
+    const firstText = formatTurnInstruction(
+      firstStep.maneuverType,
+      firstStep.modifier,
+      firstStep.roadName,
+      langRef.current,
+    );
+    showToast(tRef.current.navStarted);
+    speakNav(firstText);
+    lastSpokenStepRef.current = 0;
+
+    if (map) {
+      map.easeTo({
+        center: firstStep.location,
+        zoom: 17,
+        pitch: 55,
+        duration: 750,
+        essential: true,
+      });
+    }
+
+    if (navWatchIdRef.current !== null) {
+      navigator.geolocation.clearWatch(navWatchIdRef.current);
+    }
+
+    navWatchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        const coords: [number, number] = [pos.coords.longitude, pos.coords.latitude];
+        lastUserCoordsRef.current = coords;
+        const currentMap = mapRef.current;
+        if (!currentMap) return;
+
+        if (!userMarkerRef.current) {
+          userMarkerRef.current = new maplibregl.Marker({
+            element: createMinecraftMapPointerElement(),
+            rotationAlignment: 'map',
+            pitchAlignment: 'map',
+          })
+            .setLngLat(coords)
+            .setRotation(userHeadingRef.current)
+            .addTo(currentMap);
+        } else {
+          userMarkerRef.current.setLngLat(coords);
+        }
+        syncMarkerElevations();
+
+        const heading =
+          typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading)
+            ? pos.coords.heading
+            : userHeadingRef.current;
+        if (typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading)) {
+          userHeadingRef.current = pos.coords.heading;
+          userMarkerRef.current.setRotation(pos.coords.heading);
+        }
+
+        currentMap.easeTo({
+          center: coords,
+          bearing: heading,
+          zoom: 17,
+          pitch: 55,
+          duration: 380,
+          essential: true,
+        });
+
+        // Advance turn-by-turn step when close (< 28m)
+        const steps = routeResult.steps;
+        let idx = navStepIndexRef.current;
+        const target = steps[idx];
+        if (!target) return;
+
+        const dist = haversineMeters(coords, target.location);
+        if (dist < 28 && idx < steps.length - 1) {
+          idx += 1;
+          navStepIndexRef.current = idx;
+          setNavStepIndex(idx);
+          const nextStep = steps[idx];
+          const nextDist = haversineMeters(coords, nextStep.location);
+          setNavDistanceToTurn(nextDist);
+          if (lastSpokenStepRef.current !== idx) {
+            lastSpokenStepRef.current = idx;
+            const nextText = formatTurnInstruction(
+              nextStep.maneuverType,
+              nextStep.modifier,
+              nextStep.roadName,
+              langRef.current,
+            );
+            speakNav(nextText);
+            if (nextStep.maneuverType === 'arrive' && nextDist < 28) {
+              showToast(tRef.current.navArrived);
+            }
+          }
+        } else {
+          setNavDistanceToTurn(dist);
+          if (target.maneuverType === 'arrive' && dist < 20) {
+            showToast(tRef.current.navArrived);
+            speakNav(tRef.current.navArrived);
+          }
+        }
+      },
+      (err) => {
+        if (err.code === err.PERMISSION_DENIED) {
+          showToast(tRef.current.toastGeoDenied);
+          handleStopNavigation();
+        }
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 1500 },
+    );
+  }, [routeResult, showToast, speakNav, syncMarkerElevations, handleStopNavigation]);
+
   const handleClearRoute = () => {
+    if (navigating) {
+      handleStopNavigation();
+    }
     setRouteResult(null);
     if (mapRef.current) {
       clearRouteOnMap(mapRef.current);
@@ -967,14 +1138,24 @@ export default function App() {
                   </span>
                   <span className="route-distance">{formatDistance(routeResult.distanceMeters)}</span>
                 </div>
-                <button
-                  id="btn-clear-route"
-                  type="button"
-                  className="btn-secondary"
-                  onClick={handleClearRoute}
-                >
-                  {t.routeClear}
-                </button>
+                <div className="pack-actions">
+                  <button
+                    id="btn-start-nav"
+                    type="button"
+                    className="btn-primary"
+                    onClick={handleStartNavigation}
+                  >
+                    {t.startNav}
+                  </button>
+                  <button
+                    id="btn-clear-route"
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleClearRoute}
+                  >
+                    {t.routeClear}
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -1155,48 +1336,123 @@ export default function App() {
         </section>
       )}
 
+      {/* Live Turn-by-Turn Navigation HUD */}
+      {navigating && routeResult && (() => {
+        const activeStep = routeResult.steps[navStepIndex] ?? routeResult.steps[routeResult.steps.length - 1];
+        if (!activeStep) return null;
+        const mod = activeStep.modifier;
+        const turnInstruction = formatTurnInstruction(
+          activeStep.maneuverType,
+          mod,
+          activeStep.roadName,
+          lang,
+        );
+        return (
+          <>
+            <div className="nav-turn-banner" role="region" aria-label={turnInstruction}>
+              <span className="nav-turn-icon" aria-hidden="true">
+                {mod.includes('left') ? (
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M9 10L4 15l5 5" />
+                    <path d="M20 4v7a4 4 0 0 1-4 4H4" />
+                  </svg>
+                ) : mod.includes('right') ? (
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M15 10l5 5-5 5" />
+                    <path d="M4 4v7a4 4 0 0 0 4 4h12" />
+                  </svg>
+                ) : mod.includes('uturn') ? (
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M9 14L4 9l5-5" />
+                    <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+                  </svg>
+                ) : (
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 19V5" />
+                    <path d="M5 12l7-7 7 7" />
+                  </svg>
+                )}
+              </span>
+              <div className="nav-turn-text">
+                <span className="nav-turn-distance">{formatDistance(navDistanceToTurn)}</span>
+                <span className="nav-turn-instruction">{turnInstruction}</span>
+              </div>
+            </div>
+
+            <div className="nav-bottom-hud" role="region" aria-label={t.routeTitle}>
+              <div className="nav-hud-stats">
+                <span className="nav-hud-duration">
+                  {formatDurationLocalized(routeResult.durationSeconds, lang)}
+                </span>
+                <span className="nav-hud-distance">
+                  {formatDistance(routeResult.distanceMeters)} {t.remaining}
+                </span>
+              </div>
+              <button
+                id="btn-nav-voice"
+                type="button"
+                className={`nav-hud-btn ${navVoiceEnabled ? 'active' : ''}`}
+                onClick={() => setNavVoiceEnabled((v) => !v)}
+              >
+                {navVoiceEnabled ? t.voiceOn : t.voiceOff}
+              </button>
+              <button
+                id="btn-nav-stop"
+                type="button"
+                className="nav-hud-btn danger"
+                onClick={handleStopNavigation}
+              >
+                {t.stopNav}
+              </button>
+            </div>
+          </>
+        );
+      })()}
+
       {/* Floating Bottom Control Bar */}
-      <nav className="bottom-bar" aria-label={t.bottomBarAria}>
-        <button
-          id="tab-search"
-          type="button"
-          className={`bottom-bar-btn ${activePanel === 'search' ? 'active' : ''}`}
-          onClick={() => togglePanel('search')}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="7" />
-            <path d="M20 20l-3.5-3.5" />
-          </svg>
-          <span>{t.tabSearch}</span>
-        </button>
+      {!navigating && (
+        <nav className="bottom-bar" aria-label={t.bottomBarAria}>
+          <button
+            id="tab-search"
+            type="button"
+            className={`bottom-bar-btn ${activePanel === 'search' ? 'active' : ''}`}
+            onClick={() => togglePanel('search')}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="M20 20l-3.5-3.5" />
+            </svg>
+            <span>{t.tabSearch}</span>
+          </button>
 
-        <button
-          id="tab-route"
-          type="button"
-          className={`bottom-bar-btn ${activePanel === 'route' ? 'active' : ''}`}
-          onClick={() => togglePanel('route')}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <circle cx="6" cy="18" r="2.5" />
-            <circle cx="18" cy="6" r="2.5" />
-            <path d="M8.5 18H13a3 3 0 0 0 0-6h-2a3 3 0 0 1 0-6h4.5" />
-          </svg>
-          <span>{t.tabRoute}</span>
-        </button>
+          <button
+            id="tab-route"
+            type="button"
+            className={`bottom-bar-btn ${activePanel === 'route' ? 'active' : ''}`}
+            onClick={() => togglePanel('route')}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="6" cy="18" r="2.5" />
+              <circle cx="18" cy="6" r="2.5" />
+              <path d="M8.5 18H13a3 3 0 0 0 0-6h-2a3 3 0 0 1 0-6h4.5" />
+            </svg>
+            <span>{t.tabRoute}</span>
+          </button>
 
-        <button
-          id="tab-settings"
-          type="button"
-          className={`bottom-bar-btn ${activePanel === 'settings' ? 'active' : ''}`}
-          onClick={() => togglePanel('settings')}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.42 1.08H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-          <span>{t.tabSettings}</span>
-        </button>
-      </nav>
+          <button
+            id="tab-settings"
+            type="button"
+            className={`bottom-bar-btn ${activePanel === 'settings' ? 'active' : ''}`}
+            onClick={() => togglePanel('settings')}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.42 1.08H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+            <span>{t.tabSettings}</span>
+          </button>
+        </nav>
+      )}
 
       {packModalOpen && (
         <div

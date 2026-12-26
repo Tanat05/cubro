@@ -723,18 +723,29 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     const padX = Math.max(cellStep * 16, (viewMaxBx - viewMinBx) * 0.45);
     const padY = Math.max(cellStep * 16, (viewMaxBy - viewMinBy) * 0.45);
 
-    const rawMinBx = Math.max(0, viewMinBx - padX);
-    const rawMinBy = Math.max(0, viewMinBy - padY);
-    const rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
-    const rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
+    let rawMinBx = Math.max(0, viewMinBx - padX);
+    let rawMinBy = Math.max(0, viewMinBy - padY);
+    let rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
+    let rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
 
-    const maxCellStep = 16;
+    const maxCellStep = flat2D ? 16 : Math.min(16, baseStep * 2);
     while (
       cellStep < maxCellStep &&
       (Math.ceil((rawMaxBx - rawMinBx) / cellStep) > MAX_GRID_DIM ||
         Math.ceil((rawMaxBy - rawMinBy) / cellStep) > MAX_GRID_DIM)
     ) {
       cellStep *= 2;
+    }
+
+    const maxSpan = MAX_GRID_DIM * cellStep;
+    if (!flat2D && (rawMaxBx - rawMinBx > maxSpan || rawMaxBy - rawMinBy > maxSpan)) {
+      const center = map.getCenter();
+      const [centerBx, centerBy] = lngLatToBlock(center.lng, center.lat);
+      const halfSpan = maxSpan / 2;
+      rawMinBx = Math.max(0, rawMinBx, centerBx - halfSpan);
+      rawMaxBx = Math.min(WORLD_BLOCKS, rawMaxBx, centerBx + halfSpan);
+      rawMinBy = Math.max(0, rawMinBy, centerBy - halfSpan);
+      rawMaxBy = Math.min(WORLD_BLOCKS, rawMaxBy, centerBy + halfSpan);
     }
 
     const minBx = Math.max(0, Math.floor(rawMinBx / cellStep) * cellStep);

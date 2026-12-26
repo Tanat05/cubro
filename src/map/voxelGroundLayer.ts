@@ -831,19 +831,34 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     const padY = Math.max(cellStep * 16, (viewMaxBy - viewMinBy) * 0.45);
 
     const maxDim = useTerrainMesh ? 256 : MAX_GRID_DIM;
-    const rawMinBx = Math.max(0, viewMinBx - padX);
-    const rawMinBy = Math.max(0, viewMinBy - padY);
-    const rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
-    const rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
+    let rawMinBx = Math.max(0, viewMinBx - padX);
+    let rawMinBy = Math.max(0, viewMinBy - padY);
+    let rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
+    let rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
 
-    // Guarantee 100% full-viewport + 45% overscan coverage by doubling cellStep (LOD) until it fits limit
-    const maxCellStep = WORLD_BLOCKS / 64;
+    // Guarantee full coverage while capping 3D LOD doubling so maximum tilt never collapses detail
+    const maxCellStep = flat2D
+      ? WORLD_BLOCKS / 64
+      : useTerrainMesh
+        ? 8
+        : Math.min(WORLD_BLOCKS / 64, baseStep * 2);
     while (
       cellStep < maxCellStep &&
       (Math.ceil((rawMaxBx - rawMinBx) / cellStep) > maxDim ||
         Math.ceil((rawMaxBy - rawMinBy) / cellStep) > maxDim)
     ) {
       cellStep *= 2;
+    }
+
+    const maxSpan = maxDim * cellStep;
+    if (!flat2D && (rawMaxBx - rawMinBx > maxSpan || rawMaxBy - rawMinBy > maxSpan)) {
+      const center = map.getCenter();
+      const [centerBx, centerBy] = lngLatToBlock(center.lng, center.lat);
+      const halfSpan = maxSpan / 2;
+      rawMinBx = Math.max(0, rawMinBx, centerBx - halfSpan);
+      rawMaxBx = Math.min(WORLD_BLOCKS, rawMaxBx, centerBx + halfSpan);
+      rawMinBy = Math.max(0, rawMinBy, centerBy - halfSpan);
+      rawMaxBy = Math.min(WORLD_BLOCKS, rawMaxBy, centerBy + halfSpan);
     }
 
     const minBx = Math.max(0, Math.floor(rawMinBx / cellStep) * cellStep);

@@ -105,6 +105,16 @@ export interface Translations {
   toastRouteEndNotFound: string;
   toastRouteFailed: string;
   toastRouteCleared: string;
+
+  // Live navigation
+  startNav: string;
+  stopNav: string;
+  voiceOn: string;
+  voiceOff: string;
+  navArrived: string;
+  navStarted: string;
+  navEnded: string;
+  remaining: string;
 }
 
 const EN: Translations = {
@@ -197,6 +207,15 @@ const EN: Translations = {
   toastRouteEndNotFound: 'Destination not found',
   toastRouteFailed: 'Could not find a route. Please try again later',
   toastRouteCleared: 'Route cleared',
+
+  startNav: 'Start',
+  stopNav: 'End',
+  voiceOn: 'Voice on',
+  voiceOff: 'Muted',
+  navArrived: 'You have arrived',
+  navStarted: 'Turn-by-turn navigation started',
+  navEnded: 'Navigation ended',
+  remaining: 'left',
 };
 
 const KO: Translations = {
@@ -289,6 +308,15 @@ const KO: Translations = {
   toastRouteEndNotFound: '도착지를 찾지 못했어요',
   toastRouteFailed: '경로를 찾지 못했어요. 잠시 후 다시 시도해 주세요',
   toastRouteCleared: '경로를 지웠어요',
+
+  startNav: '안내 시작',
+  stopNav: '종료',
+  voiceOn: '음성 켜짐',
+  voiceOff: '음소거',
+  navArrived: '목적지에 도착했어요',
+  navStarted: '실시간 길안내를 시작했어요',
+  navEnded: '길안내를 종료했어요',
+  remaining: '남음',
 };
 
 const JA: Translations = {
@@ -381,6 +409,15 @@ const JA: Translations = {
   toastRouteEndNotFound: '目的地が見つかりませんでした',
   toastRouteFailed: 'ルートが見つかりませんでした。しばらくしてからお試しください',
   toastRouteCleared: 'ルートを消去しました',
+
+  startNav: '案内開始',
+  stopNav: '終了',
+  voiceOn: '音声オン',
+  voiceOff: 'ミュート',
+  navArrived: '目的地に到着しました',
+  navStarted: 'リアルタイム案内を開始しました',
+  navEnded: '案内を終了しました',
+  remaining: '残り',
 };
 
 const DICTS: Record<Language, Translations> = {
@@ -424,3 +461,39 @@ export function formatDurationLocalized(seconds: number, lang: Language): string
   if (lang === 'ja') return `${mins}分`;
   return `${mins} min`;
 }
+
+export function formatTurnInstruction(
+  type: string,
+  modifier: string,
+  roadName: string,
+  lang: Language,
+): string {
+  const cleanRoad = roadName && roadName !== 'undefined' ? roadName.trim() : '';
+
+  if (type === 'arrive') {
+    return lang === 'ko'
+      ? '목적지 도착'
+      : lang === 'ja'
+        ? '目的地に到着'
+        : 'Arrive at destination';
+  }
+
+  let action: string;
+  if (modifier.includes('uturn')) {
+    action = lang === 'ko' ? '유턴' : lang === 'ja' ? 'Uターン' : 'Make a U-turn';
+  } else if (modifier.includes('left')) {
+    action = lang === 'ko' ? '좌회전' : lang === 'ja' ? '左折' : 'Turn left';
+  } else if (modifier.includes('right')) {
+    action = lang === 'ko' ? '우회전' : lang === 'ja' ? '右折' : 'Turn right';
+  } else if (type === 'depart') {
+    action = lang === 'ko' ? '출발 · 직진' : lang === 'ja' ? '出発 · 直進' : 'Head straight';
+  } else {
+    action = lang === 'ko' ? '직진' : lang === 'ja' ? '直進' : 'Continue straight';
+  }
+
+  if (!cleanRoad) return action;
+  if (lang === 'ko') return `${cleanRoad} 방면 ${action}`;
+  if (lang === 'ja') return `${cleanRoad} 方面へ${action}`;
+  return `${action} onto ${cleanRoad}`;
+}
+
