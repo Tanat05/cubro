@@ -9,6 +9,10 @@ import {
   saveTexturePackArchive,
   type LoadedTexturePack,
 } from './textures/texturePackStore';
+import {
+  applyGroundBlockLayers,
+  registerGroundTextures,
+} from './map/groundTextures';
 
 const SEOUL_CENTER: [number, number] = [126.978, 37.5665];
 const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
@@ -17,6 +21,7 @@ const DEFAULT_PITCH = 45;
 export default function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
+  const styleLoadedRef = useRef(false);
   const userMarkerRef = useRef<Marker | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -27,6 +32,8 @@ export default function App() {
 
   const [packModalOpen, setPackModalOpen] = useState(false);
   const [customPack, setCustomPack] = useState<LoadedTexturePack | null>(null);
+  const customPackRef = useRef<LoadedTexturePack | null>(null);
+  customPackRef.current = customPack;
   const [packLoading, setPackLoading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
@@ -76,6 +83,16 @@ export default function App() {
       attributionControl: { compact: true },
     });
 
+    map.on('style.load', () => {
+      styleLoadedRef.current = true;
+      void registerGroundTextures(map, customPackRef.current).then(() => {
+        if (mapRef.current === map) {
+          applyGroundBlockLayers(map);
+          map.triggerRepaint();
+        }
+      });
+    });
+
     map.on('rotate', () => {
       setBearing(map.getBearing());
     });
@@ -86,12 +103,29 @@ export default function App() {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
+      styleLoadedRef.current = false;
       userMarkerRef.current?.remove();
       userMarkerRef.current = null;
       map.remove();
       mapRef.current = null;
     };
   }, []);
+
+  // Hot-swap ground block textures immediately when user loads or resets a .jar / .zip pack
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current) return;
+    let cancelled = false;
+    void registerGroundTextures(map, customPack).then(() => {
+      if (!cancelled && mapRef.current === map) {
+        applyGroundBlockLayers(map);
+        map.triggerRepaint();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [customPack]);
 
   const handleLoadPackFile = useCallback(
     async (file: File) => {

@@ -2,10 +2,13 @@ import JSZip from 'jszip';
 
 export const BLOCK_KEYS = [
   'grass_block_top',
+  'grass_block_side',
+  'dirt',
   'oak_leaves',
   'sand',
   'water_still',
   'dirt_path_top',
+  'dirt_path_side',
   'cobblestone',
   'stone',
   'stone_bricks',
@@ -13,6 +16,7 @@ export const BLOCK_KEYS = [
   'oak_planks',
   'spruce_planks',
   'oak_log',
+  'oak_log_top',
   'bricks',
   'terracotta',
   'hay_block_top',
@@ -25,6 +29,74 @@ export const BLOCK_KEYS = [
 ] as const;
 
 export type BlockKey = (typeof BLOCK_KEYS)[number];
+
+export interface BlockFaces {
+  top: BlockKey;
+  bottom: BlockKey;
+  north: BlockKey;
+  south: BlockKey;
+  east: BlockKey;
+  west: BlockKey;
+}
+
+const sameFace = (key: BlockKey): BlockFaces => ({
+  top: key,
+  bottom: key,
+  north: key,
+  south: key,
+  east: key,
+  west: key,
+});
+
+/**
+ * 6-face texture mapping for logical 1m × 1m × 1m Minecraft blocks,
+ * ready for both 2D ground rendering and upcoming 3D cube faces.
+ */
+export const BLOCK_FACES_REGISTRY: Record<string, BlockFaces> = {
+  grass_block: {
+    top: 'grass_block_top',
+    bottom: 'dirt',
+    north: 'grass_block_side',
+    south: 'grass_block_side',
+    east: 'grass_block_side',
+    west: 'grass_block_side',
+  },
+  dirt_path: {
+    top: 'dirt_path_top',
+    bottom: 'dirt',
+    north: 'dirt_path_side',
+    south: 'dirt_path_side',
+    east: 'dirt_path_side',
+    west: 'dirt_path_side',
+  },
+  oak_log: {
+    top: 'oak_log_top',
+    bottom: 'oak_log_top',
+    north: 'oak_log',
+    south: 'oak_log',
+    east: 'oak_log',
+    west: 'oak_log',
+  },
+  dirt: sameFace('dirt'),
+  oak_leaves: sameFace('oak_leaves'),
+  sand: sameFace('sand'),
+  water: sameFace('water_still'),
+  cobblestone: sameFace('cobblestone'),
+  stone: sameFace('stone'),
+  stone_bricks: sameFace('stone_bricks'),
+  deepslate_tiles: sameFace('deepslate_tiles'),
+  oak_planks: sameFace('oak_planks'),
+  spruce_planks: sameFace('spruce_planks'),
+  bricks: sameFace('bricks'),
+  terracotta: sameFace('terracotta'),
+  hay_block: sameFace('hay_block_top'),
+  glass: sameFace('glass'),
+  glowstone: sameFace('glowstone'),
+  gray_concrete: sameFace('gray_concrete'),
+  black_concrete: sameFace('black_concrete'),
+  white_concrete: sameFace('white_concrete'),
+  snow: sameFace('snow'),
+};
 
 export interface LoadedTexturePack {
   name: string;
