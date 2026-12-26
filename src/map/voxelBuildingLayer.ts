@@ -211,6 +211,19 @@ void main() {
   float isRoof = v_meta.y;
   float bh = v_meta.z;
 
+  if (u_flat2D > 1.5) {
+    float step = max(1.0, u_cellStep);
+    vec2 uv = v_blockUV / (step * 6.0);
+    float tid = (style < 2.5 || style > 7.5) ? 1.0 : 4.0;
+    if (style > 7.5 && style < 8.5) tid = 13.0;
+    vec4 t = sampleMipAtlas(u_atlasTex, tid, fract(uv), u_tileCount, 0.0);
+    vec2 e = fract(uv);
+    float edge = (e.x < 0.02 || e.y < 0.02) ? 0.9 : 1.0;
+    vec3 c = t.rgb * edge;
+    if (tid < 1.5) c = mix(c, c * vec3(1.08, 1.0, 0.9), 0.5);
+    gl_FragColor = vec4(c * u_opacity, u_opacity);
+    return;
+  }
   if (u_flat2D > 0.5) {
     vec3 mapCol;
     if (style < 0.5) mapCol = vec3(0.506, 0.337, 0.192);      // spruce roof (cottage)
@@ -1009,7 +1022,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       gl.uniform1f(uTileCountLoc, BUILDING_ATLAS_COUNT);
       gl.uniform1f(uOpacityLoc, opacity);
       gl.uniform1f(uMipLevelLoc, mipLevel);
-      gl.uniform1f(uFlat2DLoc, flat2D ? 1.0 : 0.0);
+      gl.uniform1f(uFlat2DLoc, flat2D ? (lowQualityMode ? 2.0 : 1.0) : 0.0);
       gl.uniform1f(uCellStepLoc, gridCellStep);
 
       gl.activeTexture(gl.TEXTURE0);

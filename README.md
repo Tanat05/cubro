@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://tanat05.github.io/cubro/"><img alt="Live Demo" src="https://img.shields.io/badge/demo-GitHub%20Pages-03C75A?style=flat-square" /></a>
-  <a href="https://github.com/Tanat05/cubro/releases"><img alt="Releases" src="https://img.shields.io/badge/release-v0.18.0-191F28?style=flat-square" /></a>
+  <a href="https://github.com/Tanat05/cubro/releases"><img alt="Releases" src="https://img.shields.io/badge/release-v0.18.1-191F28?style=flat-square" /></a>
   <img alt="Languages" src="https://img.shields.io/badge/i18n-EN%20%7C%20KO%20%7C%20JA-03C75A?style=flat-square" />
 </p>
 
