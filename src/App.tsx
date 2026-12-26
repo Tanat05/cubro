@@ -30,7 +30,6 @@ import {
   clearRouteOnMap,
   fetchRoute,
   formatDistance,
-  formatDuration,
   loadMapSettings,
   renderRouteOnMap,
   saveMapSettings,
@@ -46,6 +45,14 @@ import {
   computeElevationOffsetPx,
   sampleElevationAtLngLat,
 } from './map/terrainElevation';
+import {
+  formatDurationLocalized,
+  getTranslations,
+  LANGUAGE_OPTIONS,
+  loadLanguage,
+  saveLanguage,
+  type Language,
+} from './i18n';
 
 const SEOUL_CENTER: [number, number] = [126.978, 37.5665];
 const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
@@ -99,6 +106,12 @@ export default function App() {
   const [is3D, setIs3D] = useState(true);
   const is3DRef = useRef(true);
   is3DRef.current = is3D;
+  const [lang, setLang] = useState<Language>(() => loadLanguage());
+  const langRef = useRef<Language>(lang);
+  langRef.current = lang;
+  const t = getTranslations(lang);
+  const tRef = useRef(t);
+  tRef.current = t;
   const [bearing, setBearing] = useState(0);
   const [trackingLocation, setTrackingLocation] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -325,6 +338,12 @@ export default function App() {
     syncMarkerElevations();
   }, [is3D, settings, syncMarkerElevations]);
 
+  // Persist language choice and reflect it in document metadata
+  useEffect(() => {
+    saveLanguage(lang);
+    document.documentElement.lang = lang;
+  }, [lang]);
+
   const toggleSetting = useCallback((key: keyof MapSettings) => {
     setSettings((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
@@ -336,13 +355,13 @@ export default function App() {
         const loaded = await loadTexturePackFromArchive(file);
         setCustomPack(loaded);
         await saveTexturePackArchive(file);
-        showToast(`${loaded.name} 적용 완료 (${loaded.matchedCount}/${loaded.totalKeys}종)`);
+        showToast(tRef.current.toastPackApplied(loaded.name, loaded.matchedCount, loaded.totalKeys));
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
         if (msg === 'NO_MINECRAFT_TEXTURES') {
-          showToast('파일 안에서 마인크래프트 블록 텍스처를 찾지 못했어요');
+          showToast(tRef.current.toastPackNoTextures);
         } else {
-          showToast('텍스처 파일을 읽지 못했어요. .jar 또는 .zip 파일인지 확인해 주세요');
+          showToast(tRef.current.toastPackReadError);
         }
       } finally {
         setPackLoading(false);
@@ -354,7 +373,7 @@ export default function App() {
   const handleResetPack = useCallback(async () => {
     setCustomPack(null);
     await clearSavedTexturePack();
-    showToast('기본 텍스처로 복원했어요');
+    showToast(tRef.current.toastPackReset);
   }, [showToast]);
 
   const handleZoomIn = () => {
@@ -386,7 +405,7 @@ export default function App() {
   const handleLocateMe = () => {
     const map = mapRef.current;
     if (!('geolocation' in navigator)) {
-      showToast('이 브라우저에서는 위치 기능을 지원하지 않아요');
+      showToast(tRef.current.toastGeoUnsupported);
       return;
     }
 
@@ -485,7 +504,7 @@ export default function App() {
             duration: 900,
             essential: true,
           });
-          showToast('실시간 위치·방향 추적을 시작했어요');
+          showToast(tRef.current.toastTrackingStarted);
         }
       },
       (err) => {
@@ -495,9 +514,9 @@ export default function App() {
             watchIdRef.current = null;
           }
           setTrackingLocation(false);
-          showToast('현재 위치를 쓰려면 위치 권한이 필요해요');
+          showToast(tRef.current.toastGeoDenied);
         } else {
-          showToast('위치를 확인하지 못했어요. 잠시 후 다시 시도해 주세요');
+          showToast(tRef.current.toastGeoUnavailable);
         }
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 3000 },
@@ -514,10 +533,10 @@ export default function App() {
       const results = await searchPlaces(q);
       setSearchResults(results);
       if (results.length === 0) {
-        showToast('검색 결과가 없어요');
+        showToast(tRef.current.toastSearchEmpty);
       }
     } catch {
-      showToast('장소 검색에 실패했어요. 잠시 후 다시 시도해 주세요');
+      showToast(tRef.current.toastSearchFailed);
     } finally {
       setSearchLoading(false);
     }
@@ -560,21 +579,22 @@ export default function App() {
 
   const handleUseMyLocationForStart = () => {
     if (!('geolocation' in navigator)) {
-      showToast('이 브라우저에서는 위치 기능을 지원하지 않아요');
+      showToast(tRef.current.toastGeoUnsupported);
       return;
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        const myLocLabel = tRef.current.myLocation;
         setRouteFromCoord({
           lng: pos.coords.longitude,
           lat: pos.coords.latitude,
-          label: '내 위치',
+          label: myLocLabel,
         });
-        setRouteFromText('내 위치');
-        showToast('출발지를 내 위치로 설정했어요');
+        setRouteFromText(myLocLabel);
+        showToast(tRef.current.toastStartSetToMyLoc);
       },
       () => {
-        showToast('현재 위치를 가져오지 못했어요');
+        showToast(tRef.current.toastStartMyLocFailed);
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
     );
@@ -595,7 +615,7 @@ export default function App() {
     const fromLabel = routeFromText.trim();
     const toLabel = routeToText.trim();
     if (!fromLabel || !toLabel) {
-      showToast('출발지와 도착지를 모두 입력해 주세요');
+      showToast(tRef.current.toastRouteNeedBoth);
       return;
     }
 
@@ -607,7 +627,7 @@ export default function App() {
       if (!from) {
         const res = await searchPlaces(fromLabel);
         if (res.length === 0) {
-          showToast('출발지를 찾지 못했어요');
+          showToast(tRef.current.toastRouteStartNotFound);
           return;
         }
         from = { lng: res[0].lng, lat: res[0].lat, label: res[0].name };
@@ -618,7 +638,7 @@ export default function App() {
       if (!to) {
         const res = await searchPlaces(toLabel);
         if (res.length === 0) {
-          showToast('도착지를 찾지 못했어요');
+          showToast(tRef.current.toastRouteEndNotFound);
           return;
         }
         to = { lng: res[0].lng, lat: res[0].lat, label: res[0].name };
@@ -649,9 +669,11 @@ export default function App() {
           maxZoom: 16.5,
         });
       }
-      showToast(`${formatDuration(route.durationSeconds)} · ${formatDistance(route.distanceMeters)}`);
+      showToast(
+        `${formatDurationLocalized(route.durationSeconds, langRef.current)} · ${formatDistance(route.distanceMeters)}`,
+      );
     } catch {
-      showToast('경로를 찾지 못했어요. 잠시 후 다시 시도해 주세요');
+      showToast(tRef.current.toastRouteFailed);
     } finally {
       setRouteLoading(false);
     }
@@ -663,7 +685,7 @@ export default function App() {
       clearRouteOnMap(mapRef.current);
     }
     voxelControllerRef.current?.setRouteCoords(null);
-    showToast('경로를 지웠어요');
+    showToast(tRef.current.toastRouteCleared);
   };
 
   const togglePanel = (panel: Exclude<BottomPanel, null>) => {
@@ -672,26 +694,26 @@ export default function App() {
 
   return (
     <main className="app-shell">
-      <div ref={containerRef} className="map-canvas" aria-label="큐브로 지도" />
+      <div ref={containerRef} className="map-canvas" aria-label={t.mapAriaLabel} />
 
       {/* Minimal Top-Left Brand Pill */}
       <header className="brand-pill">
-        <img src="./logo.png" alt="큐브로" className="brand-logo" />
+        <img src="./logo.png" alt={t.appName} className="brand-logo" />
         <div className="brand-meta">
-          <span className="brand-name">큐브로</span>
+          <span className="brand-name">{t.appName}</span>
           <span className="brand-version">v{__APP_VERSION__}</span>
         </div>
       </header>
 
       {/* Minimal Right-Side Map Controls */}
-      <aside className="map-controls" aria-label="지도 컨트롤">
+      <aside className="map-controls" aria-label={t.mapControlsAria}>
         <button
           id="btn-reset-north"
           type="button"
           className="ctrl-btn solo"
           onClick={handleResetNorth}
-          title="북쪽 정렬"
-          aria-label="북쪽 정렬"
+          title={t.alignNorth}
+          aria-label={t.alignNorth}
         >
           <svg
             className="compass-arrow"
@@ -712,8 +734,8 @@ export default function App() {
             type="button"
             className="ctrl-btn"
             onClick={handleZoomIn}
-            title="확대"
-            aria-label="확대"
+            title={t.zoomIn}
+            aria-label={t.zoomIn}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
               <path d="M12 5v14M5 12h14" />
@@ -725,8 +747,8 @@ export default function App() {
             type="button"
             className="ctrl-btn"
             onClick={handleZoomOut}
-            title="축소"
-            aria-label="축소"
+            title={t.zoomOut}
+            aria-label={t.zoomOut}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
               <path d="M5 12h14" />
@@ -739,8 +761,8 @@ export default function App() {
           type="button"
           className={`ctrl-btn solo ${is3D ? 'active' : ''}`}
           onClick={handleToggle3D}
-          title={is3D ? '2D 지도로 보기' : '3D 지도로 보기'}
-          aria-label={is3D ? '2D 지도로 보기' : '3D 지도로 보기'}
+          title={is3D ? t.switchTo2D : t.switchTo3D}
+          aria-label={is3D ? t.switchTo2D : t.switchTo3D}
         >
           {is3D ? '3D' : '2D'}
         </button>
@@ -750,8 +772,8 @@ export default function App() {
           type="button"
           className={`ctrl-btn solo ${trackingLocation ? 'active' : ''}`}
           onClick={handleLocateMe}
-          title={trackingLocation ? '내 위치 추적 중' : '내 위치'}
-          aria-label={trackingLocation ? '내 위치 추적 중' : '내 위치'}
+          title={trackingLocation ? t.trackingLocation : t.myLocation}
+          aria-label={trackingLocation ? t.trackingLocation : t.myLocation}
         >
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="7" />
@@ -765,8 +787,8 @@ export default function App() {
           type="button"
           className="ctrl-btn solo ctrl-pack-btn"
           onClick={() => setPackModalOpen(true)}
-          title="텍스처 팩"
-          aria-label="텍스처 팩"
+          title={t.texturePack}
+          aria-label={t.texturePack}
         >
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
             <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" />
@@ -778,15 +800,15 @@ export default function App() {
 
       {/* Slide-up Bottom Sheet Panels */}
       {activePanel === 'search' && (
-        <section className="bottom-sheet" aria-label="위치 검색">
+        <section className="bottom-sheet" aria-label={t.searchTitle}>
           <header className="sheet-header">
-            <h2 className="sheet-title">위치 검색</h2>
+            <h2 className="sheet-title">{t.searchTitle}</h2>
             <button
               type="button"
               className="modal-close-btn"
               onClick={() => setActivePanel(null)}
             >
-              닫기
+              {t.close}
             </button>
           </header>
           <div className="sheet-body">
@@ -795,7 +817,7 @@ export default function App() {
                 id="input-search-place"
                 type="text"
                 className="sheet-input"
-                placeholder="장소, 주소, 역 이름을 검색해 보세요"
+                placeholder={t.searchPlaceholder}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 autoFocus
@@ -806,7 +828,7 @@ export default function App() {
                 className="btn-primary"
                 disabled={searchLoading}
               >
-                {searchLoading ? '검색 중' : '검색'}
+                {searchLoading ? t.searchSubmitting : t.searchSubmit}
               </button>
             </form>
 
@@ -822,13 +844,13 @@ export default function App() {
                   className="btn-primary"
                   onClick={handleRouteHereFromSearch}
                 >
-                  여기로 길찾기
+                  {t.routeHere}
                 </button>
               </div>
             )}
 
             {searchLoading ? (
-              <p className="sheet-empty">장소를 찾고 있어요...</p>
+              <p className="sheet-empty">{t.searchLoadingMsg}</p>
             ) : searchResults.length > 0 ? (
               <div className="result-list">
                 {searchResults.map((place) => (
@@ -844,24 +866,24 @@ export default function App() {
                 ))}
               </div>
             ) : searchSubmitted ? (
-              <p className="sheet-empty">일치하는 장소를 찾지 못했어요</p>
+              <p className="sheet-empty">{t.searchNoResults}</p>
             ) : (
-              <p className="sheet-empty">예: 서울역, 남산타워, 경복궁</p>
+              <p className="sheet-empty">{t.searchExamples}</p>
             )}
           </div>
         </section>
       )}
 
       {activePanel === 'route' && (
-        <section className="bottom-sheet" aria-label="길찾기">
+        <section className="bottom-sheet" aria-label={t.routeTitle}>
           <header className="sheet-header">
-            <h2 className="sheet-title">길찾기</h2>
+            <h2 className="sheet-title">{t.routeTitle}</h2>
             <button
               type="button"
               className="modal-close-btn"
               onClick={() => setActivePanel(null)}
             >
-              닫기
+              {t.close}
             </button>
           </header>
           <div className="sheet-body">
@@ -871,7 +893,7 @@ export default function App() {
                   id="input-route-from"
                   type="text"
                   className="sheet-input"
-                  placeholder="출발지 입력"
+                  placeholder={t.routeFromPlaceholder}
                   value={routeFromText}
                   onChange={(e) => {
                     setRouteFromText(e.target.value);
@@ -883,7 +905,7 @@ export default function App() {
                   className="route-chip-btn"
                   onClick={handleUseMyLocationForStart}
                 >
-                  내 위치
+                  {t.useMyLocation}
                 </button>
               </div>
 
@@ -892,7 +914,7 @@ export default function App() {
                   id="input-route-to"
                   type="text"
                   className="sheet-input"
-                  placeholder="도착지 입력"
+                  placeholder={t.routeToPlaceholder}
                   value={routeToText}
                   onChange={(e) => {
                     setRouteToText(e.target.value);
@@ -903,9 +925,9 @@ export default function App() {
                   type="button"
                   className="route-chip-btn"
                   onClick={handleSwapRoute}
-                  title="출발/도착 바꾸기"
+                  title={t.swapRouteTitle}
                 >
-                  전환
+                  {t.swapRoute}
                 </button>
               </div>
 
@@ -916,14 +938,14 @@ export default function App() {
                     className={`mode-pill ${routeMode === 'driving' ? 'active' : ''}`}
                     onClick={() => setRouteMode('driving')}
                   >
-                    자동차
+                    {t.modeDriving}
                   </button>
                   <button
                     type="button"
                     className={`mode-pill ${routeMode === 'foot' ? 'active' : ''}`}
                     onClick={() => setRouteMode('foot')}
                   >
-                    도보
+                    {t.modeWalking}
                   </button>
                 </div>
                 <button
@@ -932,7 +954,7 @@ export default function App() {
                   className="btn-primary"
                   disabled={routeLoading}
                 >
-                  {routeLoading ? '탐색 중...' : '경로 찾기'}
+                  {routeLoading ? t.routeFinding : t.routeFind}
                 </button>
               </div>
             </form>
@@ -940,7 +962,9 @@ export default function App() {
             {routeResult && (
               <div className="route-summary">
                 <div className="route-stats">
-                  <span className="route-duration">{formatDuration(routeResult.durationSeconds)}</span>
+                  <span className="route-duration">
+                    {formatDurationLocalized(routeResult.durationSeconds, lang)}
+                  </span>
                   <span className="route-distance">{formatDistance(routeResult.distanceMeters)}</span>
                 </div>
                 <button
@@ -949,7 +973,7 @@ export default function App() {
                   className="btn-secondary"
                   onClick={handleClearRoute}
                 >
-                  경로 지우기
+                  {t.routeClear}
                 </button>
               </div>
             )}
@@ -958,23 +982,43 @@ export default function App() {
       )}
 
       {activePanel === 'settings' && (
-        <section className="bottom-sheet" aria-label="지도 설정">
+        <section className="bottom-sheet" aria-label={t.settingsTitle}>
           <header className="sheet-header">
-            <h2 className="sheet-title">설정</h2>
+            <h2 className="sheet-title">{t.settingsTitle}</h2>
             <button
               type="button"
               className="modal-close-btn"
               onClick={() => setActivePanel(null)}
             >
-              닫기
+              {t.close}
             </button>
           </header>
           <div className="sheet-body">
             <div className="setting-list">
               <div className="setting-row">
                 <div className="setting-label-wrap">
-                  <span className="setting-label">지명 표시</span>
-                  <span className="setting-desc">도시, 동네, 강·바다 이름 표시</span>
+                  <span className="setting-label">{t.languageLabel}</span>
+                  <span className="setting-desc">{t.languageDesc}</span>
+                </div>
+                <div className="route-mode-pills">
+                  {LANGUAGE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.code}
+                      id={`btn-lang-${opt.code}`}
+                      type="button"
+                      className={`mode-pill ${lang === opt.code ? 'active' : ''}`}
+                      onClick={() => setLang(opt.code)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-label-wrap">
+                  <span className="setting-label">{t.placeLabelsTitle}</span>
+                  <span className="setting-desc">{t.placeLabelsDesc}</span>
                 </div>
                 <button
                   id="toggle-place-labels"
@@ -990,8 +1034,8 @@ export default function App() {
 
               <div className="setting-row">
                 <div className="setting-label-wrap">
-                  <span className="setting-label">도로명 표시</span>
-                  <span className="setting-desc">도로 번호 및 길 이름 라벨</span>
+                  <span className="setting-label">{t.roadLabelsTitle}</span>
+                  <span className="setting-desc">{t.roadLabelsDesc}</span>
                 </div>
                 <button
                   id="toggle-road-labels"
@@ -1007,8 +1051,8 @@ export default function App() {
 
               <div className="setting-row">
                 <div className="setting-label-wrap">
-                  <span className="setting-label">가게·POI 표시</span>
-                  <span className="setting-desc">주변 시설 및 상점 아이콘</span>
+                  <span className="setting-label">{t.poiLabelsTitle}</span>
+                  <span className="setting-desc">{t.poiLabelsDesc}</span>
                 </div>
                 <button
                   id="toggle-poi-labels"
@@ -1024,8 +1068,8 @@ export default function App() {
 
               <div className="setting-row">
                 <div className="setting-label-wrap">
-                  <span className="setting-label">건물 표시</span>
-                  <span className="setting-desc">지도 위 건물 외형 및 3D 입체</span>
+                  <span className="setting-label">{t.buildingsTitle}</span>
+                  <span className="setting-desc">{t.buildingsDesc}</span>
                 </div>
                 <button
                   id="toggle-buildings"
@@ -1041,8 +1085,8 @@ export default function App() {
 
               <div className="setting-row">
                 <div className="setting-label-wrap">
-                  <span className="setting-label">수면 1m 입체 깊이</span>
-                  <span className="setting-desc">확대 시 강·바다를 육지보다 1m 낮게 표현</span>
+                  <span className="setting-label">{t.waterDepthTitle}</span>
+                  <span className="setting-desc">{t.waterDepthDesc}</span>
                 </div>
                 <button
                   id="toggle-water-depth"
@@ -1058,8 +1102,8 @@ export default function App() {
 
               <div className="setting-row">
                 <div className="setting-label-wrap">
-                  <span className="setting-label">도로 블록 표현</span>
-                  <span className="setting-desc">도로를 마인크래프트 블록(아스팔트·조약돌·흙길)으로 표현</span>
+                  <span className="setting-label">{t.blockRoadsTitle}</span>
+                  <span className="setting-desc">{t.blockRoadsDesc}</span>
                 </div>
                 <button
                   id="toggle-block-roads"
@@ -1075,8 +1119,8 @@ export default function App() {
 
               <div className="setting-row">
                 <div className="setting-label-wrap">
-                  <span className="setting-label">지형 고도 (산·언덕 블록)</span>
-                  <span className="setting-desc">실제 해발 고도 데이터로 1m 블록 지형을 쌓아 표현</span>
+                  <span className="setting-label">{t.terrainElevTitle}</span>
+                  <span className="setting-desc">{t.terrainElevDesc}</span>
                 </div>
                 <button
                   id="toggle-terrain-elevation"
@@ -1100,9 +1144,9 @@ export default function App() {
                 setPackModalOpen(true);
               }}
             >
-              <span>텍스처 팩 관리</span>
+              <span>{t.managePackTitle}</span>
               <span style={{ color: 'var(--color-text-muted)', fontSize: '12px' }}>
-                {customPack ? customPack.name : '기본 텍스처'}
+                {customPack ? customPack.name : t.defaultTexturesShort}
               </span>
             </button>
 
@@ -1112,7 +1156,7 @@ export default function App() {
       )}
 
       {/* Floating Bottom Control Bar */}
-      <nav className="bottom-bar" aria-label="하단 제어바">
+      <nav className="bottom-bar" aria-label={t.bottomBarAria}>
         <button
           id="tab-search"
           type="button"
@@ -1123,7 +1167,7 @@ export default function App() {
             <circle cx="11" cy="11" r="7" />
             <path d="M20 20l-3.5-3.5" />
           </svg>
-          <span>위치 검색</span>
+          <span>{t.tabSearch}</span>
         </button>
 
         <button
@@ -1137,7 +1181,7 @@ export default function App() {
             <circle cx="18" cy="6" r="2.5" />
             <path d="M8.5 18H13a3 3 0 0 0 0-6h-2a3 3 0 0 1 0-6h4.5" />
           </svg>
-          <span>길찾기</span>
+          <span>{t.tabRoute}</span>
         </button>
 
         <button
@@ -1150,7 +1194,7 @@ export default function App() {
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.42 1.08H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
-          <span>설정</span>
+          <span>{t.tabSettings}</span>
         </button>
       </nav>
 
@@ -1159,7 +1203,7 @@ export default function App() {
           className="modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="텍스처 팩"
+          aria-label={t.texturePack}
           onClick={(e) => {
             if (e.target === e.currentTarget) setPackModalOpen(false);
           }}
@@ -1167,19 +1211,17 @@ export default function App() {
           <div className="modal-card">
             <header className="modal-header">
               <div>
-                <h2 className="modal-title">텍스처 팩</h2>
-                <p className="modal-subtitle">
-                  원본 마인크래프트 .jar / .zip을 기기에서만 안전하게 불러와요
-                </p>
+                <h2 className="modal-title">{t.texturePack}</h2>
+                <p className="modal-subtitle">{t.packModalSubtitle}</p>
               </div>
               <button
                 id="btn-close-pack-modal"
                 type="button"
                 className="modal-close-btn"
                 onClick={() => setPackModalOpen(false)}
-                aria-label="닫기"
+                aria-label={t.close}
               >
-                닫기
+                {t.close}
               </button>
             </header>
 
@@ -1187,8 +1229,8 @@ export default function App() {
               <div className="pack-status-row">
                 <span className={`pack-status-badge ${customPack ? 'active' : ''}`}>
                   {customPack
-                    ? `적용됨 · ${customPack.name} (${customPack.matchedCount}종)`
-                    : '기본 텍스처 사용 중'}
+                    ? t.packApplied(customPack.name, customPack.matchedCount)
+                    : t.packDefaultActive}
                 </span>
               </div>
 
@@ -1218,11 +1260,12 @@ export default function App() {
                     e.target.value = '';
                   }}
                 />
-                <p className="pack-drop-title">파일을 끌어다 놓거나 버튼을 눌러 주세요</p>
+                <p className="pack-drop-title">{t.packDropTitle}</p>
                 <p className="pack-drop-hint">
-                  경로 예시: <code>.minecraft/versions/&lt;버전&gt;/&lt;버전&gt;.jar</code>
+                  {t.packDropHintPrefix}
+                  <code>{t.packDropHintPath}</code>
                   <br />
-                  서버에 업로드되지 않고 이 기기에만 저장돼요.
+                  {t.packDropHintLocal}
                 </p>
                 <div className="pack-actions">
                   <button
@@ -1232,7 +1275,7 @@ export default function App() {
                     disabled={packLoading}
                     onClick={() => fileInputRef.current?.click()}
                   >
-                    {packLoading ? '불러오는 중...' : '마크 .jar / .zip 불러오기'}
+                    {packLoading ? t.packLoadingBtn : t.packLoadBtn}
                   </button>
                   {customPack && (
                     <button
@@ -1241,7 +1284,7 @@ export default function App() {
                       className="btn-secondary"
                       onClick={() => void handleResetPack()}
                     >
-                      기본값 복원
+                      {t.packResetBtn}
                     </button>
                   )}
                 </div>
@@ -1249,8 +1292,10 @@ export default function App() {
 
               <section>
                 <h3 className="pack-grid-title">
-                  적용된 블록 텍스처 ({customPack ? customPack.matchedCount : BLOCK_KEYS.length}/
-                  {BLOCK_KEYS.length})
+                  {t.packGridTitle(
+                    customPack ? customPack.matchedCount : BLOCK_KEYS.length,
+                    BLOCK_KEYS.length,
+                  )}
                 </h3>
                 <div className="pack-grid">
                   {BLOCK_KEYS.map((key) => {

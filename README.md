@@ -6,51 +6,58 @@
 
 <p align="center">
   <strong>The real world, built in blocks.</strong><br />
-  Minimalist voxel map &amp; turn-by-turn navigation.
+  Minimalist 3D voxel map &amp; navigation with English-default multi-language support (EN · KO · JA).
 </p>
 
 <p align="center">
-  <img alt="Status" src="https://img.shields.io/badge/status-initializing-03C75A?style=flat-square" />
-  <img alt="Primary Color" src="https://img.shields.io/badge/brand-%2303C75A-03C75A?style=flat-square" />
-  <img alt="Platform" src="https://img.shields.io/badge/platform-Web%20%C2%B7%20Android%20(planned)-191F28?style=flat-square" />
+  <a href="https://tanat05.github.io/cubro/"><img alt="Live Demo" src="https://img.shields.io/badge/demo-GitHub%20Pages-03C75A?style=flat-square" /></a>
+  <a href="https://github.com/Tanat05/cubro/releases"><img alt="Releases" src="https://img.shields.io/badge/release-v0.15.0-191F28?style=flat-square" /></a>
+  <img alt="Languages" src="https://img.shields.io/badge/i18n-EN%20%7C%20KO%20%7C%20JA-03C75A?style=flat-square" />
 </p>
 
 ---
 
-## Brand &amp; Design System
+## Features
+
+- **World-Locked 1m × 1m Voxel Ground** — Real-world landcover, parks, sand, snow, water, and optional block roads rendered onto a unified Web Mercator voxel grid with mipmapped block textures.
+- **Arnis-Inspired 3D Buildings & Landmarks** — Footprint-aware modular styles (cottage, mansion, terracotta villa, brick mid-rise, modern glass tower, supertall skyscraper), procedural roofs/parapets/cores inspired by [louis-e/arnis](https://github.com/louis-e/arnis), and 10 dedicated 3D world landmarks.
+- **Minecraft-Style LOD & 60+ FPS** — Distance-based LOD `cellStep`, 1D horizontal RLE greedy roof meshing, and 45% viewport overscan so a larger area than the screen stays rendered smoothly.
+- **2D `filled_map` Mode** — Crisp ~1px high-density Minecraft map view with authentic 3-level relief shading, checkerboard water depth dithering, and unified building colors.
+- **Optional Real-World Terrain Elevation** — AWS Mapzen Terrarium DEM integration for stepped 1m mountain/hill blocks, elevation-grounded buildings, and elevated markers & 3D route ribbons.
+- **Local Resource Pack Loader** — Bring your own Minecraft `.jar` / `.zip` texture pack locally in your browser (stored in IndexedDB, never uploaded).
+- **Multi-Language UI (English Default)** — Instant switching between **English**, **한국어**, and **日本語** in Settings.
+
+---
+
+## Live Links
+
+- **Web App**: https://tanat05.github.io/cubro/
+- **Releases**: https://github.com/Tanat05/cubro/releases
+
+---
+
+## Design System
 
 Cubro pairs a **quiet, Toss-inspired neutral UI** with **Naver Green (`#03C75A`)** so the block world stays the hero of the screen.
-
-### Color Tokens
 
 | Role | Light | Dark | Token |
 | :--- | :--- | :--- | :--- |
 | Primary Accent | `#03C75A` | `#03C75A` | `--color-primary` |
-| Primary Hover | `#02B150` | `#02B150` | `--color-primary-hover` |
-| Primary Tint | `#E8FAF0` | `rgba(3, 199, 90, 0.16)` | `--color-primary-tint` |
 | Surface (Card) | `#FFFFFF` | `#22252C` | `--color-surface` |
 | Surface (Subtle) | `#F2F4F6` | `#17191E` | `--color-surface-subtle` |
 | Text Primary | `#191F28` | `#F9FAFB` | `--color-text` |
-| Text Secondary | `#4E5968` | `#9CA3AF` | `--color-text-secondary` |
 | Text Muted | `#8B95A1` | `#6B7280` | `--color-text-muted` |
 
-### Typography &amp; Geometry
-
-- **Font**: `Pretendard Variable` (with `Plus Jakarta Sans` fallback) + `tabular-nums` for distances, ETAs, and speeds
-- **Corner Radius**: Floating cards `20px` · Inputs &amp; buttons `14px` · Pills &amp; badges `999px`
-- **Elevation**: Subtle borders (`1px solid rgba(0, 0, 0, 0.06)`) and soft shadows (`0 4px 20px rgba(0, 0, 0, 0.08)`)
-- **Voice &amp; Tone**: Plain, friendly Korean UX copy with technical internals hidden from end users
-
 ---
 
-## Planned Architecture
+## Development
 
-- **Frontend**: React + TypeScript + Vite (clean design-token CSS, mobile-first bottom sheet + desktop floating search bar)
-- **Map &amp; Voxel Engine**: Clean ground-up voxel rendering pipeline with real-world geometry aligned to a unified block grid
-- **Navigation**: Turn-by-turn routing, smooth camera tracking, real-time GPS heading, and prioritized voice guidance
-- **Native Packaging**: Web / PWA first, followed by Android APK via Capacitor
-- **Release &amp; Deploy**: GitHub Pages preview and automated GitHub Releases on version tags
+```bash
+npm install
+npm run dev
+npm run build
+```
 
----
+Built with **React 19**, **TypeScript**, **Vite 6**, and **MapLibre GL v5**.
 
-<p align="center"><sub>Built fresh from scratch as Cubro (큐브로).</sub></p>
+<p align="center"><sub>Cubro — The real world, built in blocks.</sub></p>
