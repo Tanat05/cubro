@@ -128,35 +128,30 @@ float mapCellHash(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
 
-bool isLandAtOffset(vec2 cellIdx, vec2 offset) {
-  vec2 uv = (clamp(cellIdx + offset, vec2(0.0), u_gridSize - vec2(1.0)) + 0.5) / u_gridSize;
-  float id = floor(texture2D(u_gridTex, uv).r * 255.0 + 0.5);
-  return abs(id - 2.0) >= 0.5;
-}
-
-vec3 minecraftMapColor(float blockId, vec2 cellIdx, vec2 gridOrigin) {
+vec3 minecraftMapColor(float blockId, float waterDist, float shadowHint, vec2 cellIdx, vec2 gridOrigin) {
   vec2 worldCell = cellIdx + gridOrigin;
   float checker = mod(worldCell.x + worldCell.y, 2.0);
 
-  // Authentic Minecraft filled_map water depth with checkerboard dithering near shores
+  // Authentic Minecraft filled_map 6-band bathymetry with checkerboard dithering
   if (abs(blockId - 2.0) < 0.5) {
-    bool near1 = isLandAtOffset(cellIdx, vec2(1.0, 0.0)) || isLandAtOffset(cellIdx, vec2(-1.0, 0.0)) ||
-                 isLandAtOffset(cellIdx, vec2(0.0, 1.0)) || isLandAtOffset(cellIdx, vec2(0.0, -1.0));
-    bool near2 = isLandAtOffset(cellIdx, vec2(2.0, 0.0)) || isLandAtOffset(cellIdx, vec2(-2.0, 0.0)) ||
-                 isLandAtOffset(cellIdx, vec2(0.0, 2.0)) || isLandAtOffset(cellIdx, vec2(0.0, -2.0)) ||
-                 isLandAtOffset(cellIdx, vec2(1.0, 1.0)) || isLandAtOffset(cellIdx, vec2(-1.0, 1.0)) ||
-                 isLandAtOffset(cellIdx, vec2(1.0, -1.0)) || isLandAtOffset(cellIdx, vec2(-1.0, -1.0));
-    bool near3 = isLandAtOffset(cellIdx, vec2(3.0, 0.0)) || isLandAtOffset(cellIdx, vec2(-3.0, 0.0)) ||
-                 isLandAtOffset(cellIdx, vec2(0.0, 3.0)) || isLandAtOffset(cellIdx, vec2(0.0, -3.0));
-
     vec3 shallow = vec3(0.251, 0.251, 1.000); // #4040FF
     vec3 mid = vec3(0.216, 0.216, 0.863);     // #3737DC
-    vec3 deep = vec3(0.176, 0.176, 0.710);    // #2D2DB5
+    vec3 deep = vec3(0.169, 0.169, 0.710);    // #2B2BB5
+    vec3 abyss = vec3(0.141, 0.141, 0.604);   // #24249A
 
-    if (near1) return shallow;
-    if (near2) return checker > 0.5 ? shallow : mid;
-    if (near3) return checker > 0.5 ? mid : deep;
-    return deep;
+    vec3 col;
+    if (waterDist <= 2.0) col = shallow;
+    else if (waterDist <= 4.0) col = checker > 0.5 ? shallow : mid;
+    else if (waterDist <= 7.0) col = mid;
+    else if (waterDist <= 11.0) col = checker > 0.5 ? mid : deep;
+    else if (waterDist <= 18.0) col = deep;
+    else col = checker > 0.5 ? deep : abyss;
+
+    // Slight cast shadow along northern shoreline edges
+    if (shadowHint < 0.25) {
+      col *= 0.84;
+    }
+    return col;
   }
 
   // Base Minecraft map palette colors
@@ -179,7 +174,11 @@ vec3 minecraftMapColor(float blockId, vec2 cellIdx, vec2 gridOrigin) {
   float slope = nHeight - nNorth;
 
   float shade = 0.863; // 220/255 midtone
-  if (slope > 0.14 || nFine > 0.78) {
+  if (shadowHint < 0.25) {
+    shade = 0.706;     // 180/255 cast shadow south of forest canopy
+  } else if (shadowHint > 0.75) {
+    shade = (nFine < 0.12) ? 0.863 : 1.000; // 255/255 sunlit edge above water
+  } else if (slope > 0.14 || nFine > 0.78) {
     shade = 1.000;     // 255/255 bright face
   } else if (slope < -0.14 || nFine < 0.20) {
     shade = 0.706;     // 180/255 shadow face
@@ -191,7 +190,10 @@ void main() {
   vec2 cellIdx = floor(v_localBlock / u_cellStep);
   vec2 clampedIdx = clamp(cellIdx, vec2(0.0), u_gridSize - vec2(1.0));
   vec2 gridUV = (clampedIdx + 0.5) / u_gridSize;
-  float blockId = floor(texture2D(u_gridTex, gridUV).r * 255.0 + 0.5);
+  vec4 cellSample = texture2D(u_gridTex, gridUV);
+  float blockId = floor(cellSample.r * 255.0 + 0.5);
+  float waterDist = floor(cellSample.g * 255.0 + 0.5);
+  float shadowHint = cellSample.b;
 
   bool isWater = abs(blockId - 2.0) < 0.5;
   if (u_passMode < 0.5 && isWater) discard;
@@ -199,7 +201,7 @@ void main() {
 
   vec3 rgb;
   if (u_is2DMap > 0.5) {
-    rgb = minecraftMapColor(blockId, clampedIdx, u_gridParity);
+    rgb = minecraftMapColor(blockId, waterDist, shadowHint, clampedIdx, u_gridParity);
   } else {
     // 3D mode: always world-locked 1m × 1m blocks filtered through Minecraft mip pyramid
     vec2 blockUV = fract(v_localBlock);
@@ -1044,13 +1046,60 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       }
     }
 
-    const gridData = new Uint8Array(w * h * 4);
+    // 2-pass Manhattan distance transform for water cells (0 = land, 1..255 = distance from shore)
+    const waterDist = new Uint8Array(w * h);
     for (let i = 0; i < w * h; i++) {
-      const pIdx = i * 4;
-      gridData[pIdx] = gridIds[i];
-      gridData[pIdx + 1] = 0;
-      gridData[pIdx + 2] = 0;
-      gridData[pIdx + 3] = 255;
+      waterDist[i] = gridIds[i] === ID_WATER ? 255 : 0;
+    }
+    for (let cy = 0; cy < h; cy++) {
+      const rowOff = cy * w;
+      for (let cx = 0; cx < w; cx++) {
+        const idx = rowOff + cx;
+        let d = waterDist[idx];
+        if (d === 0) continue;
+        if (cy > 0 && waterDist[idx - w] + 1 < d) d = waterDist[idx - w] + 1;
+        if (cx > 0 && waterDist[idx - 1] + 1 < d) d = waterDist[idx - 1] + 1;
+        waterDist[idx] = d;
+      }
+    }
+    for (let cy = h - 1; cy >= 0; cy--) {
+      const rowOff = cy * w;
+      for (let cx = w - 1; cx >= 0; cx--) {
+        const idx = rowOff + cx;
+        let d = waterDist[idx];
+        if (d === 0) continue;
+        if (cy + 1 < h && waterDist[idx + w] + 1 < d) d = waterDist[idx + w] + 1;
+        if (cx + 1 < w && waterDist[idx + 1] + 1 < d) d = waterDist[idx + 1] + 1;
+        waterDist[idx] = d;
+      }
+    }
+
+    const gridData = new Uint8Array(w * h * 4);
+    for (let cy = 0; cy < h; cy++) {
+      const rowOff = cy * w;
+      for (let cx = 0; cx < w; cx++) {
+        const i = rowOff + cx;
+        const id = gridIds[i];
+        let shadowHint = 128;
+
+        if (cy > 0) {
+          const northId = gridIds[i - w];
+          if (id === ID_WATER && northId !== ID_WATER) {
+            shadowHint = 0; // Land casting shadow onto water directly south
+          } else if (id !== ID_WATER && id !== ID_OAK_LEAVES && northId === ID_OAK_LEAVES) {
+            shadowHint = 0; // Forest canopy casting shadow onto ground directly south
+          }
+        }
+        if (shadowHint === 128 && cy + 1 < h && id !== ID_WATER && gridIds[i + w] === ID_WATER) {
+          shadowHint = 255; // Sunlit shoreline bank above water
+        }
+
+        const pIdx = i * 4;
+        gridData[pIdx] = id;
+        gridData[pIdx + 1] = waterDist[i];
+        gridData[pIdx + 2] = shadowHint;
+        gridData[pIdx + 3] = 255;
+      }
     }
 
     let wallVerts: Float32Array;
