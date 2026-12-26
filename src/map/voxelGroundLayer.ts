@@ -28,7 +28,7 @@ export const VOXEL_GROUND_LAYER_ID = 'cubro-voxel-ground';
  * At Seoul's latitude (37.5665°), 1 block ≈ 0.946m (~1m × 1m Minecraft block).
  */
 export const WORLD_BLOCKS = 33554432;
-const MAX_GRID_DIM = 768;
+const MAX_GRID_DIM = 1024;
 
 const ID_GRASS = 0;
 const ID_OAK_LEAVES = 1;
@@ -280,8 +280,8 @@ function lngLatToBlock(lng: number, lat: number): [number, number] {
 
 function pickCellStep(zoom: number, is2D: boolean): number {
   if (is2D) {
-    // 2D Minecraft filled_map mode: constant ~4 CSS px per map pixel at any zoom level
-    return Math.pow(2, Math.max(0, Math.round(18 - zoom)));
+    // 2D Minecraft filled_map mode: finer ~2 CSS px per map pixel so locations stay readable on zoom-out
+    return Math.pow(2, Math.max(0, Math.round(19 - zoom)));
   }
   // 3D mode: always lock ground blocks to 1m × 1m world scale (mipmap handles distance)
   return 1;
@@ -291,9 +291,8 @@ function computeOpacity(_zoom: number): number {
   return 1.0;
 }
 
-function computeMipLevel(zoom: number, pitch: number): number {
-  const pitchBias = (Math.max(0, pitch) / 70) * 0.35;
-  return Math.max(0, Math.min(4, 17.5 - zoom + pitchBias));
+function computeMipLevel(zoom: number, _pitch: number): number {
+  return Math.max(0, Math.min(3.0, (16.5 - zoom) * 0.75));
 }
 
 function urbanBlockId(cls: string): number {
@@ -778,13 +777,24 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     const padX = Math.max(cellStep * 8, (viewMaxBx - viewMinBx) * 0.3);
     const padY = Math.max(cellStep * 8, (viewMaxBy - viewMinBy) * 0.3);
 
-    const rawMinBx = Math.max(0, viewMinBx - padX);
-    const rawMinBy = Math.max(0, viewMinBy - padY);
-    const rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
-    const rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
+    const maxDim = useTerrainMesh ? 256 : MAX_GRID_DIM;
+    let rawMinBx = Math.max(0, viewMinBx - padX);
+    let rawMinBy = Math.max(0, viewMinBy - padY);
+    let rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
+    let rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
+
+    // Prevent tilted horizon bounds from forcing cellStep to double and degrading quality
+    if (!flat2D && map.getPitch() > 15) {
+      const center = map.getCenter();
+      const [centerBx, centerBy] = lngLatToBlock(center.lng, center.lat);
+      const maxHalf = (maxDim * cellStep) / 2;
+      rawMinBx = Math.max(0, rawMinBx, centerBx - maxHalf);
+      rawMaxBx = Math.min(WORLD_BLOCKS, rawMaxBx, centerBx + maxHalf);
+      rawMinBy = Math.max(0, rawMinBy, centerBy - maxHalf);
+      rawMaxBy = Math.min(WORLD_BLOCKS, rawMaxBy, centerBy + maxHalf);
+    }
 
     // Guarantee full-viewport coverage by doubling cellStep (power of 2) until it fits limit
-    const maxDim = useTerrainMesh ? 256 : MAX_GRID_DIM;
     const maxCellStep = WORLD_BLOCKS / 64;
     while (
       cellStep < maxCellStep &&

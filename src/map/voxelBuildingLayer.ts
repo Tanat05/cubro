@@ -29,9 +29,9 @@ export const VOXEL_BUILDING_LAYER_ID = 'cubro-voxel-buildings';
  * as `voxelGroundLayer.ts` so buildings align perfectly with ground blocks.
  */
 const WORLD_BLOCKS = 33554432;
-const MAX_GRID_DIM = 512;
-const MIN_BUILDING_ZOOM = 14.5;
-const FADE_END_ZOOM = 15.1;
+const MAX_GRID_DIM = 640;
+const MIN_BUILDING_ZOOM = 12.0;
+const FADE_END_ZOOM = 13.0;
 
 const BUILDING_ATLAS_KEYS: readonly BlockKey[] = [
   'cobblestone', // 0
@@ -335,9 +335,8 @@ function computeBuildingOpacity(zoom: number): number {
   return (zoom - MIN_BUILDING_ZOOM) / (FADE_END_ZOOM - MIN_BUILDING_ZOOM);
 }
 
-function computeBuildingMipLevel(zoom: number, pitch: number): number {
-  const pitchBias = (Math.max(0, pitch) / 70) * 0.35;
-  return Math.max(0, Math.min(4, 17.5 - zoom + pitchBias));
+function computeBuildingMipLevel(zoom: number, _pitch: number): number {
+  return Math.max(0, Math.min(3.0, (16.5 - zoom) * 0.75));
 }
 
 function extractBuildingHeight(props: Record<string, unknown>): number {
@@ -633,10 +632,21 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     const padX = Math.max(cellStep * 8, (viewMaxBx - viewMinBx) * 0.25);
     const padY = Math.max(cellStep * 8, (viewMaxBy - viewMinBy) * 0.25);
 
-    const rawMinBx = Math.max(0, viewMinBx - padX);
-    const rawMinBy = Math.max(0, viewMinBy - padY);
-    const rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
-    const rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
+    let rawMinBx = Math.max(0, viewMinBx - padX);
+    let rawMinBy = Math.max(0, viewMinBy - padY);
+    let rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
+    let rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
+
+    // Prevent tilted horizon bounds from forcing cellStep to double and degrading building detail
+    if (!flat2D && map.getPitch() > 15) {
+      const center = map.getCenter();
+      const [centerBx, centerBy] = lngLatToBlock(center.lng, center.lat);
+      const maxHalf = (MAX_GRID_DIM * cellStep) / 2;
+      rawMinBx = Math.max(0, rawMinBx, centerBx - maxHalf);
+      rawMaxBx = Math.min(WORLD_BLOCKS, rawMaxBx, centerBx + maxHalf);
+      rawMinBy = Math.max(0, rawMinBy, centerBy - maxHalf);
+      rawMaxBy = Math.min(WORLD_BLOCKS, rawMaxBy, centerBy + maxHalf);
+    }
 
     const maxCellStep = 16;
     while (
