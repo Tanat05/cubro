@@ -1,6 +1,5 @@
 import type {
   AddLayerObject,
-  ExpressionSpecification,
   Map as MapLibreMap,
 } from 'maplibre-gl';
 import {
@@ -137,10 +136,19 @@ function detectVectorSourceId(map: MapLibreMap): string {
   return 'openmaptiles';
 }
 
+export const GROUND_QUERY_LAYER_IDS: readonly string[] = [
+  'cubro-ground-urban-color',
+  'cubro-ground-farmland-color',
+  'cubro-ground-park-color',
+  'cubro-ground-landcover-color',
+  'cubro-ground-water-color',
+  'cubro-ground-waterway-line',
+];
+
 function findGroundAnchorLayerId(map: MapLibreMap): string | undefined {
   const layers = map.getStyle()?.layers ?? [];
   for (const layer of layers) {
-    if (layer.id.startsWith('cubro-ground-')) continue;
+    if (layer.id.startsWith('cubro-ground-') || layer.id.startsWith('cubro-voxel-')) continue;
     const srcLayer =
       'source-layer' in layer && typeof layer['source-layer'] === 'string'
         ? layer['source-layer']
@@ -162,12 +170,12 @@ function findGroundAnchorLayerId(map: MapLibreMap): string | undefined {
   return undefined;
 }
 
-function findWaterAnchorLayerId(map: MapLibreMap): string | undefined {
+export function findWaterAnchorLayerId(map: MapLibreMap): string | undefined {
   const layers = map.getStyle()?.layers ?? [];
   let lastWaterIdx = -1;
   for (let i = 0; i < layers.length; i++) {
     const layer = layers[i];
-    if (layer.id.startsWith('cubro-ground-')) continue;
+    if (layer.id.startsWith('cubro-ground-') || layer.id.startsWith('cubro-voxel-')) continue;
     const srcLayer =
       'source-layer' in layer && typeof layer['source-layer'] === 'string'
         ? layer['source-layer']
@@ -183,9 +191,10 @@ function findWaterAnchorLayerId(map: MapLibreMap): string | undefined {
 }
 
 /**
- * Replaces ONLY the map's ground layers (grass, forest, sand, snow, urban stone,
- * farmland/path, water) with Minecraft 1m × 1m block textures placed strictly
- * beneath roads, buildings, and labels.
+ * Adds biome-color ground fallback layers that also serve as queryable vector
+ * sources for the world-locked 1m × 1m voxel ground custom layer.
+ * Screen-space `*-pattern` layers are intentionally omitted so block textures
+ * scale strictly in world meters rather than screen pixels.
  */
 export function applyGroundBlockLayers(map: MapLibreMap): void {
   const sourceId = detectVectorSourceId(map);
@@ -197,18 +206,7 @@ export function applyGroundBlockLayers(map: MapLibreMap): void {
     map.addLayer(spec, anchorId);
   };
 
-  // Smooth blend from clean Minecraft biome colors (low zoom) into crisp 16px block textures (street zoom)
-  const patternOpacity: ExpressionSpecification = [
-    'interpolate',
-    ['linear'],
-    ['zoom'],
-    13.2,
-    0,
-    14.5,
-    1,
-  ];
-
-  // 1. Base ground (grass blocks everywhere underneath landcover/landuse)
+  // 1. Base ground (grass biome everywhere underneath landcover/landuse)
   ensureLayer({
     id: 'cubro-ground-base-color',
     type: 'background',
@@ -216,16 +214,8 @@ export function applyGroundBlockLayers(map: MapLibreMap): void {
       'background-color': '#78b03e',
     },
   });
-  ensureLayer({
-    id: 'cubro-ground-base-pattern',
-    type: 'background',
-    paint: {
-      'background-pattern': groundTexId('grass_block_top'),
-      'background-opacity': patternOpacity,
-    },
-  });
 
-  // 2. Urban / residential / commercial / industrial ground → subtle stone / cobblestone blocks
+  // 2. Urban / residential / commercial / industrial ground
   ensureLayer({
     id: 'cubro-ground-urban-color',
     type: 'fill',
@@ -249,31 +239,8 @@ export function applyGroundBlockLayers(map: MapLibreMap): void {
       'fill-opacity': 0.92,
     },
   });
-  ensureLayer({
-    id: 'cubro-ground-urban-pattern',
-    type: 'fill',
-    source: sourceId,
-    'source-layer': 'landuse',
-    filter: [
-      'in',
-      ['get', 'class'],
-      ['literal', ['residential', 'commercial', 'retail', 'industrial', 'suburb', 'railway']],
-    ],
-    paint: {
-      'fill-pattern': [
-        'match',
-        ['get', 'class'],
-        ['industrial', 'railway'],
-        groundTexId('gray_concrete'),
-        ['commercial', 'retail'],
-        groundTexId('cobblestone'),
-        groundTexId('stone'),
-      ],
-      'fill-opacity': patternOpacity,
-    },
-  });
 
-  // 3. Farmland & sandy dirt paths → dirt_path_top blocks
+  // 3. Farmland & sandy dirt paths
   ensureLayer({
     id: 'cubro-ground-farmland-color',
     type: 'fill',
@@ -284,19 +251,8 @@ export function applyGroundBlockLayers(map: MapLibreMap): void {
       'fill-color': '#a3894e',
     },
   });
-  ensureLayer({
-    id: 'cubro-ground-farmland-pattern',
-    type: 'fill',
-    source: sourceId,
-    'source-layer': 'landuse',
-    filter: ['in', ['get', 'class'], ['literal', ['farmland', 'farmyard', 'quarry']]],
-    paint: {
-      'fill-pattern': groundTexId('dirt_path_top'),
-      'fill-opacity': patternOpacity,
-    },
-  });
 
-  // 4. Parks, pitches, cemeteries, grass landuse → bright grass blocks
+  // 4. Parks, pitches, cemeteries, grass landuse
   ensureLayer({
     id: 'cubro-ground-park-color',
     type: 'fill',
@@ -311,23 +267,8 @@ export function applyGroundBlockLayers(map: MapLibreMap): void {
       'fill-color': '#78b53e',
     },
   });
-  ensureLayer({
-    id: 'cubro-ground-park-pattern',
-    type: 'fill',
-    source: sourceId,
-    'source-layer': 'landuse',
-    filter: [
-      'in',
-      ['get', 'class'],
-      ['literal', ['park', 'cemetery', 'pitch', 'stadium', 'playground', 'grass', 'meadow', 'village_green']],
-    ],
-    paint: {
-      'fill-pattern': groundTexId('grass_block_top'),
-      'fill-opacity': patternOpacity,
-    },
-  });
 
-  // 5. Landcover: wood (oak leaves), grass, sand, ice/snow
+  // 5. Landcover: wood, grass, wetland, sand, ice/snow, farmland, rock
   ensureLayer({
     id: 'cubro-ground-landcover-color',
     type: 'fill',
@@ -352,33 +293,8 @@ export function applyGroundBlockLayers(map: MapLibreMap): void {
       ],
     },
   });
-  ensureLayer({
-    id: 'cubro-ground-landcover-pattern',
-    type: 'fill',
-    source: sourceId,
-    'source-layer': 'landcover',
-    filter: ['in', ['get', 'class'], ['literal', ['wood', 'grass', 'wetland', 'sand', 'ice', 'snow', 'farmland', 'rock']]],
-    paint: {
-      'fill-pattern': [
-        'match',
-        ['get', 'class'],
-        'wood',
-        groundTexId('oak_leaves'),
-        'sand',
-        groundTexId('sand'),
-        ['ice', 'snow'],
-        groundTexId('snow'),
-        'farmland',
-        groundTexId('dirt_path_top'),
-        'rock',
-        groundTexId('cobblestone'),
-        groundTexId('grass_block_top'),
-      ],
-      'fill-opacity': patternOpacity,
-    },
-  });
 
-  // 6. Water bodies & waterways → water_still blocks placed right ABOVE Liberty's built-in water layer
+  // 6. Water bodies & waterways placed right ABOVE Liberty's built-in water layer
   // (tunnel_* precedes water in Liberty, so using waterBeforeId prevents water from being hidden)
   ensureLayer(
     {
@@ -394,19 +310,6 @@ export function applyGroundBlockLayers(map: MapLibreMap): void {
   );
   ensureLayer(
     {
-      id: 'cubro-ground-water-pattern',
-      type: 'fill',
-      source: sourceId,
-      'source-layer': 'water',
-      paint: {
-        'fill-pattern': groundTexId('water_still'),
-        'fill-opacity': patternOpacity,
-      },
-    },
-    waterBeforeId,
-  );
-  ensureLayer(
-    {
       id: 'cubro-ground-waterway-line',
       type: 'line',
       source: sourceId,
@@ -416,9 +319,8 @@ export function applyGroundBlockLayers(map: MapLibreMap): void {
         'line-cap': 'round',
       },
       paint: {
-        'line-pattern': groundTexId('water_still'),
+        'line-color': '#2f63e0',
         'line-width': ['interpolate', ['linear'], ['zoom'], 12, 2, 16, 8, 18, 16],
-        'line-opacity': patternOpacity,
       },
     },
     waterBeforeId,

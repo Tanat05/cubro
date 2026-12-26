@@ -11,8 +11,13 @@ import {
 } from './textures/texturePackStore';
 import {
   applyGroundBlockLayers,
-  registerGroundTextures,
+  findWaterAnchorLayerId,
 } from './map/groundTextures';
+import {
+  createVoxelGroundLayer,
+  VOXEL_GROUND_LAYER_ID,
+  type VoxelGroundController,
+} from './map/voxelGroundLayer';
 
 const SEOUL_CENTER: [number, number] = [126.978, 37.5665];
 const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
@@ -21,6 +26,7 @@ const DEFAULT_PITCH = 45;
 export default function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
+  const voxelControllerRef = useRef<VoxelGroundController | null>(null);
   const styleLoadedRef = useRef(false);
   const userMarkerRef = useRef<Marker | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -85,12 +91,17 @@ export default function App() {
 
     map.on('style.load', () => {
       styleLoadedRef.current = true;
-      void registerGroundTextures(map, customPackRef.current).then(() => {
-        if (mapRef.current === map) {
-          applyGroundBlockLayers(map);
-          map.triggerRepaint();
-        }
-      });
+      applyGroundBlockLayers(map);
+
+      voxelControllerRef.current?.destroy();
+      const controller = createVoxelGroundLayer(map);
+      voxelControllerRef.current = controller;
+
+      if (!map.getLayer(VOXEL_GROUND_LAYER_ID)) {
+        map.addLayer(controller.layer, findWaterAnchorLayerId(map));
+      }
+      void controller.updateAtlas(customPackRef.current);
+      map.triggerRepaint();
     });
 
     map.on('rotate', () => {
@@ -104,6 +115,8 @@ export default function App() {
         window.clearTimeout(toastTimerRef.current);
       }
       styleLoadedRef.current = false;
+      voxelControllerRef.current?.destroy();
+      voxelControllerRef.current = null;
       userMarkerRef.current?.remove();
       userMarkerRef.current = null;
       map.remove();
@@ -111,14 +124,14 @@ export default function App() {
     };
   }, []);
 
-  // Hot-swap ground block textures immediately when user loads or resets a .jar / .zip pack
+  // Hot-swap voxel ground atlas immediately when user loads or resets a .jar / .zip pack
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !styleLoadedRef.current) return;
+    const controller = voxelControllerRef.current;
+    if (!map || !controller || !styleLoadedRef.current) return;
     let cancelled = false;
-    void registerGroundTextures(map, customPack).then(() => {
+    void controller.updateAtlas(customPack).then(() => {
       if (!cancelled && mapRef.current === map) {
-        applyGroundBlockLayers(map);
         map.triggerRepaint();
       }
     });
