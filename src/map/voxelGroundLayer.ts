@@ -28,7 +28,7 @@ export const VOXEL_GROUND_LAYER_ID = 'cubro-voxel-ground';
  * At Seoul's latitude (37.5665°), 1 block ≈ 0.946m (~1m × 1m Minecraft block).
  */
 export const WORLD_BLOCKS = 33554432;
-const MAX_GRID_DIM = 1024;
+const MAX_GRID_DIM = 1536;
 
 const ID_GRASS = 0;
 const ID_OAK_LEAVES = 1;
@@ -329,8 +329,8 @@ function lngLatToBlock(lng: number, lat: number): [number, number] {
 
 function pickCellStep(zoom: number, is2D: boolean): number {
   if (is2D) {
-    // 2D Minecraft filled_map mode: crisp ~2 CSS px per map pixel at any zoom level
-    return Math.pow(2, Math.max(0, Math.round(17 - zoom)));
+    // 2D Minecraft filled_map mode: high-density ~1 CSS px per map pixel at any zoom level
+    return Math.pow(2, Math.max(0, Math.round(16 - zoom)));
   }
   // 3D mode: always lock ground blocks to 1m × 1m world scale (mipmap handles distance)
   return 1;

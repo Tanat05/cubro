@@ -29,7 +29,7 @@ export const VOXEL_BUILDING_LAYER_ID = 'cubro-voxel-buildings';
  * as `voxelGroundLayer.ts` so buildings align perfectly with ground blocks.
  */
 const WORLD_BLOCKS = 33554432;
-const MAX_GRID_DIM = 640;
+const MAX_GRID_DIM = 1024;
 const MIN_BUILDING_ZOOM = 12.0;
 const FADE_END_ZOOM = 13.0;
 
@@ -98,6 +98,7 @@ uniform float u_tileCount;
 uniform float u_opacity;
 uniform float u_mipLevel;
 uniform float u_flat2D;
+uniform float u_cellStep;
 varying vec3 v_meta;
 varying float v_shade;
 varying vec2 v_blockUV;
@@ -223,8 +224,21 @@ void main() {
     else if (style < 8.5) mapCol = vec3(0.969, 0.914, 0.639); // sandstone pyramid
     else mapCol = vec3(0.320, 0.380, 0.450);                  // glass landmark tower
 
-    float h = fract(sin(dot(floor(v_blockUV), vec2(127.1, 311.7))) * 43758.5453);
-    float shade = h > 0.78 ? 1.000 : (h < 0.20 ? 0.780 : 0.880);
+    vec2 mapCell = floor(v_blockUV / max(1.0, u_cellStep));
+    float nFine = fract(sin(dot(mapCell, vec2(127.1, 311.7))) * 43758.5453);
+    float nCoarse = fract(sin(dot(floor(mapCell * 0.25), vec2(127.1, 311.7))) * 43758.5453);
+    float nHeight = nCoarse * 0.65 + nFine * 0.35;
+    vec2 northCell = mapCell - vec2(0.0, 1.0);
+    float nNorth = fract(sin(dot(floor(northCell * 0.25), vec2(127.1, 311.7))) * 43758.5453) * 0.65 +
+                   fract(sin(dot(northCell, vec2(127.1, 311.7))) * 43758.5453) * 0.35;
+    float slope = nHeight - nNorth;
+
+    float shade = 0.863; // 220/255 midtone (matches voxelGroundLayer)
+    if (slope > 0.14 || nFine > 0.78) {
+      shade = 1.000;     // 255/255 bright face
+    } else if (slope < -0.14 || nFine < 0.20) {
+      shade = 0.706;     // 180/255 shadow face
+    }
     gl_FragColor = vec4(mapCol * shade * u_opacity, u_opacity);
     return;
   }
@@ -559,6 +573,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
   let uOpacityLoc: WebGLUniformLocation | null = null;
   let uMipLevelLoc: WebGLUniformLocation | null = null;
   let uFlat2DLoc: WebGLUniformLocation | null = null;
+  let uCellStepLoc: WebGLUniformLocation | null = null;
 
   let atlasReady = false;
   let pendingAtlasData: Uint8Array | null = null;
@@ -622,7 +637,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     const zoom = map.getZoom();
     if (zoom < MIN_BUILDING_ZOOM) return false;
     const desiredStep = flat2D
-      ? Math.pow(2, Math.max(0, Math.round(17 - zoom)))
+      ? Math.pow(2, Math.max(0, Math.round(16 - zoom)))
       : zoom >= 15.6
         ? 1
         : 2;
@@ -653,7 +668,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     }
 
     const baseStep = flat2D
-      ? Math.pow(2, Math.max(0, Math.round(17 - zoom)))
+      ? Math.pow(2, Math.max(0, Math.round(16 - zoom)))
       : zoom >= 15.6
         ? 1
         : 2;
@@ -851,6 +866,8 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
         uTileCountLoc = gl.getUniformLocation(program, 'u_tileCount');
         uOpacityLoc = gl.getUniformLocation(program, 'u_opacity');
         uMipLevelLoc = gl.getUniformLocation(program, 'u_mipLevel');
+        uFlat2DLoc = gl.getUniformLocation(program, 'u_flat2D');
+        uCellStepLoc = gl.getUniformLocation(program, 'u_cellStep');
       }
 
       vertexBuffer = gl.createBuffer();
@@ -949,6 +966,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       gl.uniform1f(uOpacityLoc, opacity);
       gl.uniform1f(uMipLevelLoc, mipLevel);
       gl.uniform1f(uFlat2DLoc, flat2D ? 1.0 : 0.0);
+      gl.uniform1f(uCellStepLoc, gridCellStep);
 
       gl.activeTexture(gl.TEXTURE0);
       if (atlasTex) {
