@@ -675,7 +675,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
 
   const pickBuildingCellStep = (zoom: number, is2D: boolean): number => {
     if (is2D) {
-      return Math.pow(2, Math.max(0, Math.round(16 - zoom)));
+      return Math.pow(2, Math.max(0, Math.round(17.5 - zoom)));
     }
     if (zoom >= 15.8) return 1;
     if (zoom >= 14.5) return 2;

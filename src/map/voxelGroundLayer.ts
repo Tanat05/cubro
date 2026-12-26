@@ -331,8 +331,8 @@ function lngLatToBlock(lng: number, lat: number): [number, number] {
 
 function pickCellStep(zoom: number, is2D: boolean): number {
   if (is2D) {
-    // 2D Minecraft filled_map mode: high-density ~1 CSS px per map pixel at any zoom level
-    return Math.pow(2, Math.max(0, Math.round(16 - zoom)));
+    // 2D Minecraft filled_map mode: natural ~3 CSS px per map pixel (balanced Minecraft detail)
+    return Math.pow(2, Math.max(0, Math.round(17.5 - zoom)));
   }
   // 3D Minecraft-style distance LOD (textures stay world-locked 1m blocks via fract + mipmaps)
   if (zoom >= 15.5) return 1;
