@@ -71,6 +71,8 @@ export interface Translations {
   blockRoadsDesc: string;
   terrainElevTitle: string;
   terrainElevDesc: string;
+  lowQualityTitle: string;
+  lowQualityDesc: string;
   managePackTitle: string;
   defaultTexturesShort: string;
 
@@ -175,6 +177,8 @@ const EN: Translations = {
   blockRoadsDesc: 'Render roads using Minecraft block textures',
   terrainElevTitle: 'Terrain elevation',
   terrainElevDesc: 'Stack 1m blocks using real-world DEM height',
+  lowQualityTitle: 'Pixel Lite mode',
+  lowQualityDesc: 'Fast retro flat Minecraft look with plank & brick roofs',
   managePackTitle: 'Texture pack',
   defaultTexturesShort: 'Default',
 
@@ -276,6 +280,8 @@ const KO: Translations = {
   blockRoadsDesc: '도로를 마인크래프트 블록(아스팔트·조약돌·흙길)으로 표현',
   terrainElevTitle: '지형 고도 (산·언덕 블록)',
   terrainElevDesc: '실제 해발 고도 데이터로 1m 블록 지형을 쌓아 표현',
+  lowQualityTitle: '저품질 픽셀 모드',
+  lowQualityDesc: '가볍고 레트로한 마크 느낌의 평면 나무·벽돌 지붕 지도',
   managePackTitle: '텍스처 팩 관리',
   defaultTexturesShort: '기본 텍스처',
 
@@ -377,6 +383,8 @@ const JA: Translations = {
   blockRoadsDesc: '道路をマインクラフト風ブロックで描画',
   terrainElevTitle: '地形の標高（山・丘）',
   terrainElevDesc: '実標高データで1mブロック地形を生成',
+  lowQualityTitle: '軽量ピクセルモード',
+  lowQualityDesc: '軽快でレトロなマイクラ風の平面木材・レンガ屋根マップ',
   managePackTitle: 'テクスチャパック管理',
   defaultTexturesShort: 'デフォルト',
 

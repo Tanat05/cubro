@@ -594,6 +594,7 @@ export interface VoxelBuildingController {
   setWaterDepthEnabled: (enabled: boolean) => void;
   setFlat2D: (flat: boolean) => void;
   setTerrainElevationEnabled: (enabled: boolean) => void;
+  setLowQualityMode: (enabled: boolean) => void;
   invalidate: () => void;
   destroy: () => void;
 }
@@ -623,6 +624,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
   let waterDepthEnabled = true;
   let flat2D = false;
   let terrainElevationEnabled = false;
+  let lowQualityMode = false;
 
   let meshActive = false;
   let gridMinBx = 0;
@@ -820,12 +822,12 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     stampLandmarksIntoGrid(heightGrid, styleGrid, minBx, minBy, w, h, cellStep, WORLD_BLOCKS);
 
     // Apply Arnis-inspired procedural roofs, parapets, rooftop penthouses, and setbacks in 3D LOD near/mid range
-    if (!flat2D && cellStep <= 2) {
+    if (!flat2D && !lowQualityMode && cellStep <= 2) {
       applyArnisBuildingModeling(heightGrid, styleGrid, minBx, minBy, w, h, cellStep);
     }
 
     let elevGrid: Uint8Array | null = null;
-    if (!flat2D && terrainElevationEnabled && zoom >= 13.5) {
+    if (!flat2D && !lowQualityMode && terrainElevationEnabled && zoom >= 13.5) {
       const demZ = pickDemZoom(zoom);
       ensureTerrariumTilesForBounds(minBx, minBy, maxBx, maxBy, WORLD_BLOCKS, demZ, () => {
         scheduleRebuild(60);
@@ -850,8 +852,8 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       cellStep,
       minBx,
       minBy,
-      waterDepthEnabled,
-      flat2D,
+      waterDepthEnabled && !lowQualityMode,
+      flat2D || lowQualityMode,
     );
 
     gridMinBx = minBx;
@@ -1054,6 +1056,13 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     map.triggerRepaint();
   };
 
+  const setLowQualityMode = (enabled: boolean): void => {
+    if (lowQualityMode === enabled) return;
+    lowQualityMode = enabled;
+    scheduleRebuild(0);
+    map.triggerRepaint();
+  };
+
   const invalidate = (): void => {
     scheduleRebuild(0);
   };
@@ -1087,6 +1096,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     setWaterDepthEnabled,
     setFlat2D,
     setTerrainElevationEnabled,
+    setLowQualityMode,
     invalidate,
     destroy,
   };

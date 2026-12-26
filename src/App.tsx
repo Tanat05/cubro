@@ -55,6 +55,7 @@ import {
   saveLanguage,
   type Language,
 } from './i18n';
+import { applyPixelPoiLayer } from './map/pixelPoiIcons';
 
 const SEOUL_CENTER: [number, number] = [126.978, 37.5665];
 const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
@@ -241,6 +242,7 @@ export default function App() {
     map.on('style.load', () => {
       styleLoadedRef.current = true;
       applyGroundBlockLayers(map);
+      applyPixelPoiLayer(map, settingsRef.current.showPoiLabels);
       applyMapVisibilitySettings(map, settingsRef.current);
 
       voxelControllerRef.current?.destroy();
@@ -249,6 +251,7 @@ export default function App() {
       controller.setBlockRoadsEnabled(settingsRef.current.blockRoads);
       controller.setFlat2D(!is3DRef.current);
       controller.setTerrainElevationEnabled(settingsRef.current.terrainElevation && is3DRef.current);
+      controller.setLowQualityMode(settingsRef.current.lowQualityMode);
       voxelControllerRef.current = controller;
 
       if (!map.getLayer(VOXEL_GROUND_LAYER_ID)) {
@@ -262,6 +265,7 @@ export default function App() {
       buildingController.setFlat2D(!is3DRef.current);
       buildingController.setWaterDepthEnabled(settingsRef.current.waterDepth3D && is3DRef.current);
       buildingController.setTerrainElevationEnabled(settingsRef.current.terrainElevation && is3DRef.current);
+      buildingController.setLowQualityMode(settingsRef.current.lowQualityMode);
       voxelBuildingRef.current = buildingController;
 
       if (!map.getLayer(VOXEL_BUILDING_LAYER_ID)) {
@@ -352,10 +356,12 @@ export default function App() {
     voxelControllerRef.current?.setBlockRoadsEnabled(settings.blockRoads);
     voxelControllerRef.current?.setFlat2D(!is3D);
     voxelControllerRef.current?.setTerrainElevationEnabled(elevActive);
+    voxelControllerRef.current?.setLowQualityMode(settings.lowQualityMode);
     voxelBuildingRef.current?.setVisible(settings.showBuildings);
     voxelBuildingRef.current?.setFlat2D(!is3D);
     voxelBuildingRef.current?.setWaterDepthEnabled(depthActive);
     voxelBuildingRef.current?.setTerrainElevationEnabled(elevActive);
+    voxelBuildingRef.current?.setLowQualityMode(settings.lowQualityMode);
     syncMarkerElevations();
   }, [is3D, settings, syncMarkerElevations]);
 
@@ -1310,6 +1316,23 @@ export default function App() {
                   aria-checked={settings.terrainElevation}
                   className={`toggle-switch ${settings.terrainElevation ? 'on' : ''}`}
                   onClick={() => toggleSetting('terrainElevation')}
+                >
+                  <span className="toggle-knob" />
+                </button>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-label-wrap">
+                  <span className="setting-label">{t.lowQualityTitle}</span>
+                  <span className="setting-desc">{t.lowQualityDesc}</span>
+                </div>
+                <button
+                  id="toggle-low-quality"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.lowQualityMode}
+                  className={`toggle-switch ${settings.lowQualityMode ? 'on' : ''}`}
+                  onClick={() => toggleSetting('lowQualityMode')}
                 >
                   <span className="toggle-knob" />
                 </button>

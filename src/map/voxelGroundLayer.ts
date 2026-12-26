@@ -640,6 +640,7 @@ export interface VoxelGroundController {
   setBlockRoadsEnabled: (enabled: boolean) => void;
   setFlat2D: (flat: boolean) => void;
   setTerrainElevationEnabled: (enabled: boolean) => void;
+  setLowQualityMode: (enabled: boolean) => void;
   setRouteCoords: (coords: [number, number][] | null) => void;
   invalidate: () => void;
   destroy: () => void;
@@ -696,6 +697,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   let blockRoadsEnabled = false;
   let flat2D = false;
   let terrainElevationEnabled = false;
+  let lowQualityMode = false;
   let terrainMeshMode = false;
   let routeCoords: [number, number][] | null = null;
 
@@ -819,8 +821,9 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     if (destroyed || !offscreenCtx) return;
 
     const zoom = map.getZoom();
-    const useTerrainMesh = !flat2D && terrainElevationEnabled && zoom >= 13.5;
-    const baseStep = pickCellStep(zoom, flat2D);
+    const useTerrainMesh = !flat2D && !lowQualityMode && terrainElevationEnabled && zoom >= 13.5;
+    const rawBaseStep = pickCellStep(zoom, flat2D);
+    const baseStep = lowQualityMode ? Math.max(2, rawBaseStep) : rawBaseStep;
     let cellStep = useTerrainMesh ? Math.max(baseStep, zoom >= 15.0 ? 2 : 4) : baseStep;
 
     const bounds = map.getBounds();
@@ -830,7 +833,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     const padX = Math.max(cellStep * 16, (viewMaxBx - viewMinBx) * 0.45);
     const padY = Math.max(cellStep * 16, (viewMaxBy - viewMinBy) * 0.45);
 
-    const maxDim = useTerrainMesh ? 256 : MAX_GRID_DIM;
+    const maxDim = useTerrainMesh ? 256 : lowQualityMode ? 512 : MAX_GRID_DIM;
     let rawMinBx = Math.max(0, viewMinBx - padX);
     let rawMinBy = Math.max(0, viewMinBy - padY);
     let rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
@@ -1327,7 +1330,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       const opacity = computeOpacity(zoom);
       if (opacity <= 0.001) return;
       const mipLevel = computeMipLevel(zoom, map.getPitch());
-      const useWaterDepth = !flat2D && waterDepthEnabled && zoom >= 14.5;
+      const useWaterDepth = !flat2D && !lowQualityMode && waterDepthEnabled && zoom >= 14.5;
 
       const mainMatrix = options.defaultProjectionData?.mainMatrix;
       if (!mainMatrix) return;
@@ -1499,6 +1502,13 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     map.triggerRepaint();
   };
 
+  const setLowQualityMode = (enabled: boolean): void => {
+    if (lowQualityMode === enabled) return;
+    lowQualityMode = enabled;
+    scheduleRebuild(0);
+    map.triggerRepaint();
+  };
+
   const setRouteCoords = (coords: [number, number][] | null): void => {
     routeCoords = coords && coords.length >= 2 ? coords : null;
     if (terrainMeshMode) {
@@ -1545,6 +1555,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     setBlockRoadsEnabled,
     setFlat2D,
     setTerrainElevationEnabled,
+    setLowQualityMode,
     setRouteCoords,
     invalidate,
     destroy,

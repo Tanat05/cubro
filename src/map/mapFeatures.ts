@@ -8,6 +8,7 @@ export interface MapSettings {
   waterDepth3D: boolean;
   blockRoads: boolean;
   terrainElevation: boolean;
+  lowQualityMode: boolean;
 }
 
 export const DEFAULT_MAP_SETTINGS: MapSettings = {
@@ -18,6 +19,7 @@ export const DEFAULT_MAP_SETTINGS: MapSettings = {
   waterDepth3D: true,
   blockRoads: false,
   terrainElevation: false,
+  lowQualityMode: false,
 };
 
 const SETTINGS_STORAGE_KEY = 'cubro_settings_v2';
@@ -56,6 +58,10 @@ export function loadMapSettings(): MapSettings {
         typeof parsed.terrainElevation === 'boolean'
           ? parsed.terrainElevation
           : DEFAULT_MAP_SETTINGS.terrainElevation,
+      lowQualityMode:
+        typeof parsed.lowQualityMode === 'boolean'
+          ? parsed.lowQualityMode
+          : DEFAULT_MAP_SETTINGS.lowQualityMode,
     };
   } catch {
     return { ...DEFAULT_MAP_SETTINGS };
@@ -71,12 +77,22 @@ export function saveMapSettings(settings: MapSettings): void {
 }
 
 export function applyMapVisibilitySettings(map: MapLibreMap, settings: MapSettings): void {
+  const hasPixelPoi = Boolean(map.getLayer('cubro-pixel-poi'));
+  if (hasPixelPoi) {
+    map.setLayoutProperty(
+      'cubro-pixel-poi',
+      'visibility',
+      settings.showPoiLabels ? 'visible' : 'none',
+    );
+  }
+
   const layers = map.getStyle()?.layers ?? [];
   for (const layer of layers) {
     if (
       layer.id.startsWith('cubro-ground-') ||
       layer.id.startsWith('cubro-voxel-') ||
       layer.id.startsWith('cubro-route-') ||
+      layer.id === 'cubro-pixel-poi' ||
       layer.id === 'cubro-building-query' ||
       layer.id === 'cubro-road-query'
     ) {
@@ -97,7 +113,8 @@ export function applyMapVisibilitySettings(map: MapLibreMap, settings: MapSettin
     ) {
       visible = settings.showRoadLabels;
     } else if (srcLayer === 'poi' || (isSymbol && /poi/i.test(layer.id))) {
-      visible = settings.showPoiLabels;
+      // Hide built-in plain POI icons when custom Minecraft pixel-art POI layer is active
+      visible = hasPixelPoi ? false : settings.showPoiLabels;
     } else if (srcLayer === 'building' || (!isSymbol && /building/i.test(layer.id))) {
       // Built-in smooth diagonal buildings are replaced by cubro-voxel-buildings
       visible = false;
