@@ -470,6 +470,59 @@ function buildBuildingMesh(
   const vOff = ((minBy % 12) + 12) % 12;
   const out: number[] = [];
 
+  // 1. Greedy 1D horizontal RLE roof meshing (cuts roof triangles by ~80% for 60+ FPS)
+  for (let cy = 0; cy < h; cy++) {
+    const rowOff = cy * w;
+    const y0 = cy * stepM;
+    const y1 = (cy + 1) * stepM;
+    const v0 = vOff + cy * cellStep;
+    const v1 = vOff + (cy + 1) * cellStep;
+
+    let cx = 0;
+    while (cx < w) {
+      const bh = heightGrid[rowOff + cx];
+      if (bh === 0) {
+        cx++;
+        continue;
+      }
+      const style = styleGrid[rowOff + cx];
+      const groundElev = elevGrid ? elevGrid[rowOff + cx] : 0;
+
+      let end = cx + 1;
+      while (
+        end < w &&
+        heightGrid[rowOff + end] === bh &&
+        styleGrid[rowOff + end] === style &&
+        (elevGrid ? elevGrid[rowOff + end] : 0) === groundElev
+      ) {
+        end++;
+      }
+
+      const x0 = cx * stepM;
+      const x1 = end * stepM;
+      const u0 = uOff + cx * cellStep;
+      const u1 = uOff + end * cellStep;
+      const zBase = (groundElev + bankOffset) * invWorld;
+      const zTop = flat2D ? 0 : zBase + bh * invWorld;
+
+      pushQuad(
+        out,
+        x0, y0, zTop, u0, v0,
+        x1, y0, zTop, u1, v0,
+        x1, y1, zTop, u1, v1,
+        x0, y1, zTop, u0, v1,
+        style, 1, bh, 1.0,
+      );
+
+      cx = end;
+    }
+  }
+
+  if (flat2D) {
+    return new Float32Array(out);
+  }
+
+  // 2. Vertical facade wall pass
   for (let cy = 0; cy < h; cy++) {
     const rowOff = cy * w;
     for (let cx = 0; cx < w; cx++) {
@@ -483,24 +536,12 @@ function buildBuildingMesh(
       const y1 = (cy + 1) * stepM;
       const groundElev = elevGrid ? elevGrid[rowOff + cx] : 0;
       const zBase = (groundElev + bankOffset) * invWorld;
-      const zTop = flat2D ? 0 : zBase + bh * invWorld;
+      const zTop = zBase + bh * invWorld;
 
       const u0 = uOff + cx * cellStep;
       const u1 = uOff + (cx + 1) * cellStep;
       const v0 = vOff + cy * cellStep;
       const v1 = vOff + (cy + 1) * cellStep;
-
-      // Top roof face (isRoof = 1, brightest)
-      pushQuad(
-        out,
-        x0, y0, zTop, u0, v0,
-        x1, y0, zTop, u1, v0,
-        x1, y1, zTop, u1, v1,
-        x0, y1, zTop, u0, v1,
-        style, 1, bh, 1.0,
-      );
-
-      if (flat2D) continue;
 
       // Helper computes neighbor roof elevation so walls extend down to meet sloping ground
       const emitSide = (
@@ -632,15 +673,20 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     map.triggerRepaint();
   };
 
+  const pickBuildingCellStep = (zoom: number, is2D: boolean): number => {
+    if (is2D) {
+      return Math.pow(2, Math.max(0, Math.round(16 - zoom)));
+    }
+    if (zoom >= 15.8) return 1;
+    if (zoom >= 14.5) return 2;
+    return 4;
+  };
+
   const isViewportInsideGrid = (): boolean => {
     if (!meshActive) return false;
     const zoom = map.getZoom();
     if (zoom < MIN_BUILDING_ZOOM) return false;
-    const desiredStep = flat2D
-      ? Math.pow(2, Math.max(0, Math.round(16 - zoom)))
-      : zoom >= 15.6
-        ? 1
-        : 2;
+    const desiredStep = pickBuildingCellStep(zoom, flat2D);
     if (desiredStep !== gridBaseStep) return false;
 
     const bounds = map.getBounds();
@@ -667,35 +713,20 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       return;
     }
 
-    const baseStep = flat2D
-      ? Math.pow(2, Math.max(0, Math.round(16 - zoom)))
-      : zoom >= 15.6
-        ? 1
-        : 2;
+    const baseStep = pickBuildingCellStep(zoom, flat2D);
     let cellStep = baseStep;
 
     const bounds = map.getBounds();
     const [viewMinBx, viewMinBy] = lngLatToBlock(bounds.getWest(), bounds.getNorth());
     const [viewMaxBx, viewMaxBy] = lngLatToBlock(bounds.getEast(), bounds.getSouth());
 
-    const padX = Math.max(cellStep * 8, (viewMaxBx - viewMinBx) * 0.25);
-    const padY = Math.max(cellStep * 8, (viewMaxBy - viewMinBy) * 0.25);
+    const padX = Math.max(cellStep * 16, (viewMaxBx - viewMinBx) * 0.45);
+    const padY = Math.max(cellStep * 16, (viewMaxBy - viewMinBy) * 0.45);
 
-    let rawMinBx = Math.max(0, viewMinBx - padX);
-    let rawMinBy = Math.max(0, viewMinBy - padY);
-    let rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
-    let rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
-
-    // Prevent tilted horizon bounds from forcing cellStep to double and degrading building detail
-    if (!flat2D && map.getPitch() > 15) {
-      const center = map.getCenter();
-      const [centerBx, centerBy] = lngLatToBlock(center.lng, center.lat);
-      const maxHalf = (MAX_GRID_DIM * cellStep) / 2;
-      rawMinBx = Math.max(0, rawMinBx, centerBx - maxHalf);
-      rawMaxBx = Math.min(WORLD_BLOCKS, rawMaxBx, centerBx + maxHalf);
-      rawMinBy = Math.max(0, rawMinBy, centerBy - maxHalf);
-      rawMaxBy = Math.min(WORLD_BLOCKS, rawMaxBy, centerBy + maxHalf);
-    }
+    const rawMinBx = Math.max(0, viewMinBx - padX);
+    const rawMinBy = Math.max(0, viewMinBy - padY);
+    const rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
+    const rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
 
     const maxCellStep = 16;
     while (
@@ -777,8 +808,8 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     // Stamp dedicated 3D voxel world landmarks (overwriting base polygons at landmark footprints)
     stampLandmarksIntoGrid(heightGrid, styleGrid, minBx, minBy, w, h, cellStep, WORLD_BLOCKS);
 
-    // Apply Arnis-inspired procedural roofs, parapets, rooftop penthouses, and setbacks in 3D mode
-    if (!flat2D) {
+    // Apply Arnis-inspired procedural roofs, parapets, rooftop penthouses, and setbacks in 3D LOD near/mid range
+    if (!flat2D && cellStep <= 2) {
       applyArnisBuildingModeling(heightGrid, styleGrid, minBx, minBy, w, h, cellStep);
     }
 
@@ -836,7 +867,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
 
   const onMove = () => {
     if (!isViewportInsideGrid()) {
-      scheduleRebuild(32);
+      scheduleRebuild(64);
     }
   };
   const onMoveEnd = () => scheduleRebuild(50);

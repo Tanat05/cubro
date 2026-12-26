@@ -332,8 +332,10 @@ function pickCellStep(zoom: number, is2D: boolean): number {
     // 2D Minecraft filled_map mode: high-density ~1 CSS px per map pixel at any zoom level
     return Math.pow(2, Math.max(0, Math.round(16 - zoom)));
   }
-  // 3D mode: always lock ground blocks to 1m × 1m world scale (mipmap handles distance)
-  return 1;
+  // 3D Minecraft-style distance LOD (textures stay world-locked 1m blocks via fract + mipmaps)
+  if (zoom >= 15.5) return 1;
+  if (zoom >= 14.0) return 2;
+  return 4;
 }
 
 function computeOpacity(_zoom: number): number {
@@ -823,27 +825,16 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     const [viewMinBx, viewMinBy] = lngLatToBlock(bounds.getWest(), bounds.getNorth());
     const [viewMaxBx, viewMaxBy] = lngLatToBlock(bounds.getEast(), bounds.getSouth());
 
-    const padX = Math.max(cellStep * 8, (viewMaxBx - viewMinBx) * 0.3);
-    const padY = Math.max(cellStep * 8, (viewMaxBy - viewMinBy) * 0.3);
+    const padX = Math.max(cellStep * 16, (viewMaxBx - viewMinBx) * 0.45);
+    const padY = Math.max(cellStep * 16, (viewMaxBy - viewMinBy) * 0.45);
 
     const maxDim = useTerrainMesh ? 256 : MAX_GRID_DIM;
-    let rawMinBx = Math.max(0, viewMinBx - padX);
-    let rawMinBy = Math.max(0, viewMinBy - padY);
-    let rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
-    let rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
+    const rawMinBx = Math.max(0, viewMinBx - padX);
+    const rawMinBy = Math.max(0, viewMinBy - padY);
+    const rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
+    const rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
 
-    // Prevent tilted horizon bounds from forcing cellStep to double and degrading quality
-    if (!flat2D && map.getPitch() > 15) {
-      const center = map.getCenter();
-      const [centerBx, centerBy] = lngLatToBlock(center.lng, center.lat);
-      const maxHalf = (maxDim * cellStep) / 2;
-      rawMinBx = Math.max(0, rawMinBx, centerBx - maxHalf);
-      rawMaxBx = Math.min(WORLD_BLOCKS, rawMaxBx, centerBx + maxHalf);
-      rawMinBy = Math.max(0, rawMinBy, centerBy - maxHalf);
-      rawMaxBy = Math.min(WORLD_BLOCKS, rawMaxBy, centerBy + maxHalf);
-    }
-
-    // Guarantee full-viewport coverage by doubling cellStep (power of 2) until it fits limit
+    // Guarantee 100% full-viewport + 45% overscan coverage by doubling cellStep (LOD) until it fits limit
     const maxCellStep = WORLD_BLOCKS / 64;
     while (
       cellStep < maxCellStep &&
@@ -1125,7 +1116,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
 
   const onMove = () => {
     if (!isViewportInsideGrid()) {
-      scheduleRebuild(16);
+      scheduleRebuild(64);
     }
   };
   const onMoveEnd = () => scheduleRebuild(40);
