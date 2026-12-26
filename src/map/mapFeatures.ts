@@ -7,6 +7,7 @@ export interface MapSettings {
   showBuildings: boolean;
   waterDepth3D: boolean;
   blockRoads: boolean;
+  terrainElevation: boolean;
 }
 
 export const DEFAULT_MAP_SETTINGS: MapSettings = {
@@ -16,6 +17,7 @@ export const DEFAULT_MAP_SETTINGS: MapSettings = {
   showBuildings: true,
   waterDepth3D: true,
   blockRoads: false,
+  terrainElevation: true,
 };
 
 const SETTINGS_STORAGE_KEY = 'cubro_settings_v1';
@@ -50,6 +52,10 @@ export function loadMapSettings(): MapSettings {
         typeof parsed.blockRoads === 'boolean'
           ? parsed.blockRoads
           : DEFAULT_MAP_SETTINGS.blockRoads,
+      terrainElevation:
+        typeof parsed.terrainElevation === 'boolean'
+          ? parsed.terrainElevation
+          : DEFAULT_MAP_SETTINGS.terrainElevation,
     };
   } catch {
     return { ...DEFAULT_MAP_SETTINGS };

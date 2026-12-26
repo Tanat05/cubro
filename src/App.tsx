@@ -154,6 +154,7 @@ export default function App() {
       controller.setWaterDepthEnabled(settingsRef.current.waterDepth3D && is3DRef.current);
       controller.setBlockRoadsEnabled(settingsRef.current.blockRoads);
       controller.setFlat2D(!is3DRef.current);
+      controller.setTerrainElevationEnabled(settingsRef.current.terrainElevation && is3DRef.current);
       voxelControllerRef.current = controller;
 
       if (!map.getLayer(VOXEL_GROUND_LAYER_ID)) {
@@ -166,6 +167,7 @@ export default function App() {
       buildingController.setVisible(settingsRef.current.showBuildings);
       buildingController.setFlat2D(!is3DRef.current);
       buildingController.setWaterDepthEnabled(settingsRef.current.waterDepth3D && is3DRef.current);
+      buildingController.setTerrainElevationEnabled(settingsRef.current.terrainElevation && is3DRef.current);
       voxelBuildingRef.current = buildingController;
 
       if (!map.getLayer(VOXEL_BUILDING_LAYER_ID)) {
@@ -230,12 +232,15 @@ export default function App() {
     if (!map || !styleLoadedRef.current) return;
     applyMapVisibilitySettings(map, settings);
     const depthActive = settings.waterDepth3D && is3D;
+    const elevActive = settings.terrainElevation && is3D;
     voxelControllerRef.current?.setWaterDepthEnabled(depthActive);
     voxelControllerRef.current?.setBlockRoadsEnabled(settings.blockRoads);
     voxelControllerRef.current?.setFlat2D(!is3D);
+    voxelControllerRef.current?.setTerrainElevationEnabled(elevActive);
     voxelBuildingRef.current?.setVisible(settings.showBuildings);
     voxelBuildingRef.current?.setFlat2D(!is3D);
     voxelBuildingRef.current?.setWaterDepthEnabled(depthActive);
+    voxelBuildingRef.current?.setTerrainElevationEnabled(elevActive);
   }, [is3D, settings]);
 
   const toggleSetting = useCallback((key: keyof MapSettings) => {
@@ -895,6 +900,23 @@ export default function App() {
                   aria-checked={settings.blockRoads}
                   className={`toggle-switch ${settings.blockRoads ? 'on' : ''}`}
                   onClick={() => toggleSetting('blockRoads')}
+                >
+                  <span className="toggle-knob" />
+                </button>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-label-wrap">
+                  <span className="setting-label">지형 고도 (산·언덕 블록)</span>
+                  <span className="setting-desc">실제 해발 고도 데이터로 1m 블록 지형을 쌓아 표현</span>
+                </div>
+                <button
+                  id="toggle-terrain-elevation"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.terrainElevation}
+                  className={`toggle-switch ${settings.terrainElevation ? 'on' : ''}`}
+                  onClick={() => toggleSetting('terrainElevation')}
                 >
                   <span className="toggle-knob" />
                 </button>

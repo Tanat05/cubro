@@ -15,6 +15,11 @@ import {
   SAMPLE_MIP_ATLAS_GLSL,
   buildMipmappedAtlas,
 } from './groundTextures';
+import {
+  ensureTerrariumTilesForBounds,
+  pickDemZoom,
+  sampleElevationBlocks,
+} from './terrainElevation';
 
 export const VOXEL_GROUND_LAYER_ID = 'cubro-voxel-ground';
 
@@ -190,10 +195,9 @@ varying float v_shade;
 ${SAMPLE_MIP_ATLAS_GLSL}
 
 void main() {
-  float tileU = u_cellStep <= 1.01
-    ? v_uv.x
-    : fract(v_uv.x * u_cellStep);
-  vec4 texColor = sampleMipAtlas(u_atlasTex, v_tile, vec2(tileU, v_uv.y), u_blockCount, u_mipLevel);
+  float tileU = fract(v_uv.x);
+  float tileV = fract(v_uv.y);
+  vec4 texColor = sampleMipAtlas(u_atlasTex, v_tile, vec2(tileU, tileV), u_blockCount, u_mipLevel);
   vec3 rgb = texColor.rgb * v_shade;
   gl_FragColor = vec4(rgb * u_opacity, u_opacity);
 }
@@ -402,12 +406,108 @@ function buildShorelineWallVertices(
   return new Float32Array(out);
 }
 
+/**
+ * Builds a single 3D stepped Minecraft terrain mesh from DEM elevations (`elevGrid`).
+ * Uses 1D horizontal run-length merging on top faces so flat ground emits very few
+ * triangles, and emits vertical cliff walls (grass_block_side, stone, sand, etc.)
+ * wherever a cell is higher than its cardinal neighbor.
+ */
+function buildSteppedTerrainMesh(
+  gridIds: Uint8Array,
+  elevGrid: Uint8Array,
+  w: number,
+  h: number,
+  cellStep: number,
+): Float32Array {
+  const stepM = cellStep / WORLD_BLOCKS;
+  const invWorld = 1 / WORLD_BLOCKS;
+  const out: number[] = [];
+
+  for (let cy = 0; cy < h; cy++) {
+    const rowOff = cy * w;
+    const y0 = cy * stepM;
+    const y1 = (cy + 1) * stepM;
+
+    // 1. Run-length merged horizontal top faces
+    let cx = 0;
+    while (cx < w) {
+      const id = gridIds[rowOff + cx];
+      const elev = elevGrid[rowOff + cx];
+      let end = cx + 1;
+      while (
+        end < w &&
+        gridIds[rowOff + end] === id &&
+        elevGrid[rowOff + end] === elev
+      ) {
+        end++;
+      }
+
+      const x0 = cx * stepM;
+      const x1 = end * stepM;
+      const z = elev * invWorld;
+      const uSpan = (end - cx) * cellStep;
+      const vSpan = cellStep;
+      const shade = id === ID_WATER ? 0.96 : 1.0;
+
+      // Triangle 1
+      out.push(x0, y0, z, 0, 0, id, shade);
+      out.push(x1, y0, z, uSpan, 0, id, shade);
+      out.push(x1, y1, z, uSpan, vSpan, id, shade);
+      // Triangle 2
+      out.push(x0, y0, z, 0, 0, id, shade);
+      out.push(x1, y1, z, uSpan, vSpan, id, shade);
+      out.push(x0, y1, z, 0, vSpan, id, shade);
+
+      cx = end;
+    }
+
+    // 2. Exposed vertical cliff walls where elev > neighborElev
+    for (let x = 0; x < w; x++) {
+      const id = gridIds[rowOff + x];
+      if (id === ID_WATER) continue;
+
+      const elev = elevGrid[rowOff + x];
+      const tile = SIDE_TILE_FOR_BLOCK[id] ?? ATLAS_GRASS_SIDE;
+      const x0 = x * stepM;
+      const x1 = (x + 1) * stepM;
+      const zTop = elev * invWorld;
+
+      const emitWall = (
+        ax: number,
+        ay: number,
+        bx: number,
+        by: number,
+        nElev: number,
+        shade: number,
+      ) => {
+        const diff = elev - nElev;
+        if (diff <= 0) return;
+        const zBot = nElev * invWorld;
+        out.push(ax, ay, zTop, 0, 0, tile, shade);
+        out.push(ax, ay, zBot, 0, diff, tile, shade);
+        out.push(bx, by, zTop, cellStep, 0, tile, shade);
+        out.push(bx, by, zTop, cellStep, 0, tile, shade);
+        out.push(ax, ay, zBot, 0, diff, tile, shade);
+        out.push(bx, by, zBot, cellStep, diff, tile, shade);
+      };
+
+      if (cy > 0) emitWall(x0, y0, x1, y0, elevGrid[rowOff - w + x], 0.86);
+      if (cy + 1 < h) emitWall(x0, y1, x1, y1, elevGrid[rowOff + w + x], 0.86);
+      if (x > 0) emitWall(x0, y0, x0, y1, elevGrid[rowOff + x - 1], 0.74);
+      if (x + 1 < w) emitWall(x1, y0, x1, y1, elevGrid[rowOff + x + 1], 0.74);
+    }
+  }
+
+  return new Float32Array(out);
+}
+
 export interface VoxelGroundController {
   layer: CustomLayerInterface;
   updateAtlas: (customPack: LoadedTexturePack | null) => Promise<void>;
   setWaterDepthEnabled: (enabled: boolean) => void;
   setBlockRoadsEnabled: (enabled: boolean) => void;
   setFlat2D: (flat: boolean) => void;
+  setTerrainElevationEnabled: (enabled: boolean) => void;
   invalidate: () => void;
   destroy: () => void;
 }
@@ -455,6 +555,8 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   let waterDepthEnabled = true;
   let blockRoadsEnabled = false;
   let flat2D = false;
+  let terrainElevationEnabled = true;
+  let terrainMeshMode = false;
 
   let gridActive = false;
   let gridMinBx = 0;
@@ -562,8 +664,9 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     if (destroyed || !offscreenCtx) return;
 
     const zoom = map.getZoom();
+    const useTerrainMesh = !flat2D && terrainElevationEnabled && zoom >= 13.5;
     const baseStep = pickCellStep(zoom, flat2D);
-    let cellStep = baseStep;
+    let cellStep = useTerrainMesh ? Math.max(baseStep, zoom >= 15.0 ? 2 : 4) : baseStep;
 
     const bounds = map.getBounds();
     const [viewMinBx, viewMinBy] = lngLatToBlock(bounds.getWest(), bounds.getNorth());
@@ -577,12 +680,13 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     const rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
     const rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
 
-    // Guarantee full-viewport coverage by doubling cellStep (power of 2) until it fits MAX_GRID_DIM
+    // Guarantee full-viewport coverage by doubling cellStep (power of 2) until it fits limit
+    const maxDim = useTerrainMesh ? 256 : MAX_GRID_DIM;
     const maxCellStep = WORLD_BLOCKS / 64;
     while (
       cellStep < maxCellStep &&
-      (Math.ceil((rawMaxBx - rawMinBx) / cellStep) > MAX_GRID_DIM ||
-        Math.ceil((rawMaxBy - rawMinBy) / cellStep) > MAX_GRID_DIM)
+      (Math.ceil((rawMaxBx - rawMinBx) / cellStep) > maxDim ||
+        Math.ceil((rawMaxBy - rawMinBy) / cellStep) > maxDim)
     ) {
       cellStep *= 2;
     }
@@ -782,10 +886,33 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       gridData[pIdx + 3] = 255;
     }
 
-    const wallVerts =
-      waterDepthEnabled && zoom >= 14.5
-        ? buildShorelineWallVertices(gridIds, w, h, cellStep)
-        : new Float32Array(0);
+    let wallVerts: Float32Array;
+    if (useTerrainMesh) {
+      const demZ = pickDemZoom(zoom);
+      ensureTerrariumTilesForBounds(minBx, minBy, maxBx, maxBy, WORLD_BLOCKS, demZ, () => {
+        scheduleRebuild(60);
+      });
+      const elevGrid = new Uint8Array(w * h);
+      for (let cy = 0; cy < h; cy++) {
+        const rowOff = cy * w;
+        const by = minBy + (cy + 0.5) * cellStep;
+        for (let cx = 0; cx < w; cx++) {
+          const bx = minBx + (cx + 0.5) * cellStep;
+          const raw = sampleElevationBlocks(bx, by, WORLD_BLOCKS, demZ) ?? 0;
+          const id = gridIds[rowOff + cx];
+          elevGrid[rowOff + cx] =
+            id === ID_WATER ? raw : waterDepthEnabled ? raw + 1 : raw;
+        }
+      }
+      wallVerts = buildSteppedTerrainMesh(gridIds, elevGrid, w, h, cellStep);
+      terrainMeshMode = true;
+    } else {
+      wallVerts =
+        !flat2D && waterDepthEnabled && zoom >= 14.5
+          ? buildShorelineWallVertices(gridIds, w, h, cellStep)
+          : new Float32Array(0);
+      terrainMeshMode = false;
+    }
 
     gridMinBx = minBx;
     gridMinBy = minBy;
@@ -974,66 +1101,97 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, atlasTex);
 
-      // Pass 1: Land top faces (z = +1m when water depth active so water stays at z = 0)
-      gl.useProgram(groundProgram);
-      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
-      gl.enableVertexAttribArray(gAUvLoc);
-      gl.vertexAttribPointer(gAUvLoc, 2, gl.FLOAT, false, 0, 0);
+      if (terrainMeshMode) {
+        // Draw entire 3D stepped terrain (run-length merged tops + cliff walls) in 1 draw call
+        if (wallProgram && wallBuffer && wallVertexCount > 0) {
+          gl.useProgram(wallProgram);
+          gl.bindBuffer(gl.ARRAY_BUFFER, wallBuffer);
 
-      gl.uniformMatrix4fv(gUMatrixLoc, false, shifted);
-      gl.uniform2f(gUSpanLoc, spanX, spanY);
-      gl.uniform2f(gUGridBlocksLoc, gridW * gridCellStep, gridH * gridCellStep);
-      gl.uniform1f(gUZOffsetLoc, useWaterDepth ? 1.0 / WORLD_BLOCKS : 0.0);
-      gl.uniform2f(gUGridSizeLoc, gridW, gridH);
-      gl.uniform1f(gUCellStepLoc, gridCellStep);
-      gl.uniform1f(gUBlockCountLoc, ATLAS_COUNT);
-      gl.uniform1f(gUOpacityLoc, opacity);
-      gl.uniform1f(gUPassModeLoc, 0.0);
-      gl.uniform1f(gUIs2DMapLoc, flat2D ? 1.0 : 0.0);
-      gl.uniform1f(gUMipLevelLoc, mipLevel);
-      gl.uniform2f(
-        gUGridParityLoc,
-        Math.floor(gridMinBx / gridCellStep) & 1,
-        Math.floor(gridMinBy / gridCellStep) & 1,
-      );
-      gl.uniform1i(gUGridTexLoc, 0);
-      gl.uniform1i(gUAtlasTexLoc, 1);
+          gl.enableVertexAttribArray(wAPosLoc);
+          gl.vertexAttribPointer(wAPosLoc, 3, gl.FLOAT, false, WALL_STRIDE, 0);
+          gl.enableVertexAttribArray(wAUvLoc);
+          gl.vertexAttribPointer(wAUvLoc, 2, gl.FLOAT, false, WALL_STRIDE, 12);
+          gl.enableVertexAttribArray(wATileLoc);
+          gl.vertexAttribPointer(wATileLoc, 1, gl.FLOAT, false, WALL_STRIDE, 20);
+          gl.enableVertexAttribArray(wAShadeLoc);
+          gl.vertexAttribPointer(wAShadeLoc, 1, gl.FLOAT, false, WALL_STRIDE, 24);
 
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          gl.uniformMatrix4fv(wUMatrixLoc, false, shifted);
+          gl.uniform1i(wUAtlasTexLoc, 1);
+          gl.uniform1f(wUBlockCountLoc, ATLAS_COUNT);
+          gl.uniform1f(wUCellStepLoc, gridCellStep);
+          gl.uniform1f(wUOpacityLoc, opacity);
+          gl.uniform1f(wUMipLevelLoc, mipLevel);
 
-      // Pass 2: Water top faces (always at z = 0.0 so base map never occludes it)
-      gl.uniform1f(gUZOffsetLoc, 0.0);
-      gl.uniform1f(gUPassModeLoc, 1.0);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      gl.disableVertexAttribArray(gAUvLoc);
+          gl.drawArrays(gl.TRIANGLES, 0, wallVertexCount);
 
-      // Pass 3: 1m vertical shoreline cliff walls (skipped in 2D map mode or when zoomed out)
-      if (useWaterDepth && wallProgram && wallBuffer && wallVertexCount > 0) {
-        gl.useProgram(wallProgram);
-        gl.bindBuffer(gl.ARRAY_BUFFER, wallBuffer);
+          gl.disableVertexAttribArray(wAPosLoc);
+          gl.disableVertexAttribArray(wAUvLoc);
+          gl.disableVertexAttribArray(wATileLoc);
+          gl.disableVertexAttribArray(wAShadeLoc);
+        }
+      } else {
+        // Pass 1: Land top faces (z = +1m when water depth active so water stays at z = 0)
+        gl.useProgram(groundProgram);
+        gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
+        gl.enableVertexAttribArray(gAUvLoc);
+        gl.vertexAttribPointer(gAUvLoc, 2, gl.FLOAT, false, 0, 0);
 
-        gl.enableVertexAttribArray(wAPosLoc);
-        gl.vertexAttribPointer(wAPosLoc, 3, gl.FLOAT, false, WALL_STRIDE, 0);
-        gl.enableVertexAttribArray(wAUvLoc);
-        gl.vertexAttribPointer(wAUvLoc, 2, gl.FLOAT, false, WALL_STRIDE, 12);
-        gl.enableVertexAttribArray(wATileLoc);
-        gl.vertexAttribPointer(wATileLoc, 1, gl.FLOAT, false, WALL_STRIDE, 20);
-        gl.enableVertexAttribArray(wAShadeLoc);
-        gl.vertexAttribPointer(wAShadeLoc, 1, gl.FLOAT, false, WALL_STRIDE, 24);
+        gl.uniformMatrix4fv(gUMatrixLoc, false, shifted);
+        gl.uniform2f(gUSpanLoc, spanX, spanY);
+        gl.uniform2f(gUGridBlocksLoc, gridW * gridCellStep, gridH * gridCellStep);
+        gl.uniform1f(gUZOffsetLoc, useWaterDepth ? 1.0 / WORLD_BLOCKS : 0.0);
+        gl.uniform2f(gUGridSizeLoc, gridW, gridH);
+        gl.uniform1f(gUCellStepLoc, gridCellStep);
+        gl.uniform1f(gUBlockCountLoc, ATLAS_COUNT);
+        gl.uniform1f(gUOpacityLoc, opacity);
+        gl.uniform1f(gUPassModeLoc, 0.0);
+        gl.uniform1f(gUIs2DMapLoc, flat2D ? 1.0 : 0.0);
+        gl.uniform1f(gUMipLevelLoc, mipLevel);
+        gl.uniform2f(
+          gUGridParityLoc,
+          Math.floor(gridMinBx / gridCellStep) & 1,
+          Math.floor(gridMinBy / gridCellStep) & 1,
+        );
+        gl.uniform1i(gUGridTexLoc, 0);
+        gl.uniform1i(gUAtlasTexLoc, 1);
 
-        gl.uniformMatrix4fv(wUMatrixLoc, false, shifted);
-        gl.uniform1i(wUAtlasTexLoc, 1);
-        gl.uniform1f(wUBlockCountLoc, ATLAS_COUNT);
-        gl.uniform1f(wUCellStepLoc, gridCellStep);
-        gl.uniform1f(wUOpacityLoc, opacity);
-        gl.uniform1f(wUMipLevelLoc, mipLevel);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-        gl.drawArrays(gl.TRIANGLES, 0, wallVertexCount);
+        // Pass 2: Water top faces (always at z = 0.0 so base map never occludes it)
+        gl.uniform1f(gUZOffsetLoc, 0.0);
+        gl.uniform1f(gUPassModeLoc, 1.0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.disableVertexAttribArray(gAUvLoc);
 
-        gl.disableVertexAttribArray(wAPosLoc);
-        gl.disableVertexAttribArray(wAUvLoc);
-        gl.disableVertexAttribArray(wATileLoc);
-        gl.disableVertexAttribArray(wAShadeLoc);
+        // Pass 3: 1m vertical shoreline cliff walls (skipped in 2D map mode or when zoomed out)
+        if (useWaterDepth && wallProgram && wallBuffer && wallVertexCount > 0) {
+          gl.useProgram(wallProgram);
+          gl.bindBuffer(gl.ARRAY_BUFFER, wallBuffer);
+
+          gl.enableVertexAttribArray(wAPosLoc);
+          gl.vertexAttribPointer(wAPosLoc, 3, gl.FLOAT, false, WALL_STRIDE, 0);
+          gl.enableVertexAttribArray(wAUvLoc);
+          gl.vertexAttribPointer(wAUvLoc, 2, gl.FLOAT, false, WALL_STRIDE, 12);
+          gl.enableVertexAttribArray(wATileLoc);
+          gl.vertexAttribPointer(wATileLoc, 1, gl.FLOAT, false, WALL_STRIDE, 20);
+          gl.enableVertexAttribArray(wAShadeLoc);
+          gl.vertexAttribPointer(wAShadeLoc, 1, gl.FLOAT, false, WALL_STRIDE, 24);
+
+          gl.uniformMatrix4fv(wUMatrixLoc, false, shifted);
+          gl.uniform1i(wUAtlasTexLoc, 1);
+          gl.uniform1f(wUBlockCountLoc, ATLAS_COUNT);
+          gl.uniform1f(wUCellStepLoc, gridCellStep);
+          gl.uniform1f(wUOpacityLoc, opacity);
+          gl.uniform1f(wUMipLevelLoc, mipLevel);
+
+          gl.drawArrays(gl.TRIANGLES, 0, wallVertexCount);
+
+          gl.disableVertexAttribArray(wAPosLoc);
+          gl.disableVertexAttribArray(wAUvLoc);
+          gl.disableVertexAttribArray(wATileLoc);
+          gl.disableVertexAttribArray(wAShadeLoc);
+        }
       }
 
       gl.depthMask(false);
@@ -1043,7 +1201,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   const setWaterDepthEnabled = (enabled: boolean): void => {
     const wasEnabled = waterDepthEnabled;
     waterDepthEnabled = enabled;
-    if (enabled && !wasEnabled && wallVertexCount === 0) {
+    if (terrainMeshMode || (enabled && !wasEnabled && wallVertexCount === 0)) {
       scheduleRebuild(0);
     }
     map.triggerRepaint();
@@ -1059,6 +1217,13 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   const setFlat2D = (next: boolean): void => {
     if (flat2D === next) return;
     flat2D = next;
+    scheduleRebuild(0);
+    map.triggerRepaint();
+  };
+
+  const setTerrainElevationEnabled = (enabled: boolean): void => {
+    if (terrainElevationEnabled === enabled) return;
+    terrainElevationEnabled = enabled;
     scheduleRebuild(0);
     map.triggerRepaint();
   };
@@ -1098,6 +1263,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     setWaterDepthEnabled,
     setBlockRoadsEnabled,
     setFlat2D,
+    setTerrainElevationEnabled,
     invalidate,
     destroy,
   };

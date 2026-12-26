@@ -14,6 +14,11 @@ import {
   SAMPLE_MIP_ATLAS_GLSL,
   buildMipmappedAtlas,
 } from './groundTextures';
+import {
+  ensureTerrariumTilesForBounds,
+  pickDemZoom,
+  sampleElevationBlocks,
+} from './terrainElevation';
 
 export const VOXEL_BUILDING_LAYER_ID = 'cubro-voxel-buildings';
 
@@ -310,6 +315,7 @@ function pushQuad(
 
 function buildBuildingMesh(
   heightGrid: Uint8Array,
+  elevGrid: Uint8Array | null,
   w: number,
   h: number,
   cellStep: number,
@@ -318,7 +324,7 @@ function buildBuildingMesh(
 ): Float32Array {
   const stepM = cellStep / WORLD_BLOCKS;
   const invWorld = 1 / WORLD_BLOCKS;
-  const zBase = waterDepthEnabled ? invWorld : 0;
+  const bankOffset = waterDepthEnabled ? 1 : 0;
   const out: number[] = [];
 
   for (let cy = 0; cy < h; cy++) {
@@ -332,6 +338,8 @@ function buildBuildingMesh(
       const x1 = (cx + 1) * stepM;
       const y0 = cy * stepM;
       const y1 = (cy + 1) * stepM;
+      const groundElev = elevGrid ? elevGrid[rowOff + cx] : 0;
+      const zBase = (groundElev + bankOffset) * invWorld;
       const zTop = flat2D ? 0.000001 : zBase + bh * invWorld;
 
       const u0 = cx * cellStep;
@@ -351,61 +359,41 @@ function buildBuildingMesh(
 
       if (flat2D) continue;
 
-      // North face (neighbor cy - 1)
-      const nH = cy > 0 ? heightGrid[rowOff - w + cx] : 0;
-      if (bh > nH) {
-        const zBot = zBase + nH * invWorld;
-        pushQuad(
-          out,
-          x0, y0, zTop, u0, bh,
-          x1, y0, zTop, u1, bh,
-          x1, y0, zBot, u1, nH,
-          x0, y0, zBot, u0, nH,
-          style, 0, bh, 0.86,
-        );
-      }
+      // Helper computes neighbor roof elevation so walls extend down to meet sloping ground
+      const emitSide = (
+        ax: number, ay: number, au: number,
+        bx: number, by: number, bu: number,
+        nx: number, ny: number,
+        shade: number,
+      ) => {
+        const inBounds = nx >= 0 && nx < w && ny >= 0 && ny < h;
+        const nIdx = ny * w + nx;
+        const nBh = inBounds ? heightGrid[nIdx] : 0;
+        const nGround = inBounds && elevGrid ? elevGrid[nIdx] : groundElev;
+        const myTopBlocks = groundElev + bankOffset + bh;
+        const nTopBlocks = nGround + bankOffset + nBh;
+        if (myTopBlocks <= nTopBlocks) return;
 
-      // South face (neighbor cy + 1)
-      const sH = cy + 1 < h ? heightGrid[rowOff + w + cx] : 0;
-      if (bh > sH) {
-        const zBot = zBase + sH * invWorld;
+        const zBot = nTopBlocks * invWorld;
+        const vBot = Math.max(0, bh - (myTopBlocks - nTopBlocks));
         pushQuad(
           out,
-          x0, y1, zTop, u0, bh,
-          x1, y1, zTop, u1, bh,
-          x1, y1, zBot, u1, sH,
-          x0, y1, zBot, u0, sH,
-          style, 0, bh, 0.86,
+          ax, ay, zTop, au, bh,
+          bx, by, zTop, bu, bh,
+          bx, by, zBot, bu, vBot,
+          ax, ay, zBot, au, vBot,
+          style, 0, bh, shade,
         );
-      }
+      };
 
-      // West face (neighbor cx - 1)
-      const wH = cx > 0 ? heightGrid[rowOff + cx - 1] : 0;
-      if (bh > wH) {
-        const zBot = zBase + wH * invWorld;
-        pushQuad(
-          out,
-          x0, y0, zTop, v0, bh,
-          x0, y1, zTop, v1, bh,
-          x0, y1, zBot, v1, wH,
-          x0, y0, zBot, v0, wH,
-          style, 0, bh, 0.72,
-        );
-      }
-
-      // East face (neighbor cx + 1)
-      const eH = cx + 1 < w ? heightGrid[rowOff + cx + 1] : 0;
-      if (bh > eH) {
-        const zBot = zBase + eH * invWorld;
-        pushQuad(
-          out,
-          x1, y0, zTop, v0, bh,
-          x1, y1, zTop, v1, bh,
-          x1, y1, zBot, v1, eH,
-          x1, y0, zBot, v0, eH,
-          style, 0, bh, 0.72,
-        );
-      }
+      // North face
+      emitSide(x0, y0, u0, x1, y0, u1, cx, cy - 1, 0.86);
+      // South face
+      emitSide(x0, y1, u0, x1, y1, u1, cx, cy + 1, 0.86);
+      // West face
+      emitSide(x0, y0, v0, x0, y1, v1, cx - 1, cy, 0.72);
+      // East face
+      emitSide(x1, y0, v0, x1, y1, v1, cx + 1, cy, 0.72);
     }
   }
 
@@ -418,6 +406,7 @@ export interface VoxelBuildingController {
   setVisible: (visible: boolean) => void;
   setWaterDepthEnabled: (enabled: boolean) => void;
   setFlat2D: (flat: boolean) => void;
+  setTerrainElevationEnabled: (enabled: boolean) => void;
   invalidate: () => void;
   destroy: () => void;
 }
@@ -444,6 +433,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
   let visible = true;
   let waterDepthEnabled = true;
   let flat2D = false;
+  let terrainElevationEnabled = true;
 
   let meshActive = false;
   let gridMinBx = 0;
@@ -609,7 +599,33 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       }
     }
 
-    const mesh = buildBuildingMesh(heightGrid, w, h, cellStep, waterDepthEnabled, flat2D);
+    let elevGrid: Uint8Array | null = null;
+    if (!flat2D && terrainElevationEnabled) {
+      const demZ = pickDemZoom(zoom);
+      ensureTerrariumTilesForBounds(minBx, minBy, maxBx, maxBy, WORLD_BLOCKS, demZ, () => {
+        scheduleRebuild(60);
+      });
+      elevGrid = new Uint8Array(w * h);
+      for (let cy = 0; cy < h; cy++) {
+        const rowOff = cy * w;
+        const by = minBy + (cy + 0.5) * cellStep;
+        for (let cx = 0; cx < w; cx++) {
+          if (heightGrid[rowOff + cx] === 0) continue;
+          const bx = minBx + (cx + 0.5) * cellStep;
+          elevGrid[rowOff + cx] = sampleElevationBlocks(bx, by, WORLD_BLOCKS, demZ) ?? 0;
+        }
+      }
+    }
+
+    const mesh = buildBuildingMesh(
+      heightGrid,
+      elevGrid,
+      w,
+      h,
+      cellStep,
+      waterDepthEnabled,
+      flat2D,
+    );
 
     gridMinBx = minBx;
     gridMinBy = minBy;
@@ -800,6 +816,13 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     map.triggerRepaint();
   };
 
+  const setTerrainElevationEnabled = (enabled: boolean): void => {
+    if (terrainElevationEnabled === enabled) return;
+    terrainElevationEnabled = enabled;
+    scheduleRebuild(0);
+    map.triggerRepaint();
+  };
+
   const invalidate = (): void => {
     scheduleRebuild(0);
   };
@@ -826,5 +849,14 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     }
   };
 
-  return { layer, updateAtlas, setVisible, setWaterDepthEnabled, setFlat2D, invalidate, destroy };
+  return {
+    layer,
+    updateAtlas,
+    setVisible,
+    setWaterDepthEnabled,
+    setFlat2D,
+    setTerrainElevationEnabled,
+    invalidate,
+    destroy,
+  };
 }
