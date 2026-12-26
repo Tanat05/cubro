@@ -6,6 +6,7 @@ export interface MapSettings {
   showPoiLabels: boolean;
   showBuildings: boolean;
   waterDepth3D: boolean;
+  blockRoads: boolean;
 }
 
 export const DEFAULT_MAP_SETTINGS: MapSettings = {
@@ -14,6 +15,7 @@ export const DEFAULT_MAP_SETTINGS: MapSettings = {
   showPoiLabels: true,
   showBuildings: true,
   waterDepth3D: true,
+  blockRoads: false,
 };
 
 const SETTINGS_STORAGE_KEY = 'cubro_settings_v1';
@@ -44,6 +46,10 @@ export function loadMapSettings(): MapSettings {
         typeof parsed.waterDepth3D === 'boolean'
           ? parsed.waterDepth3D
           : DEFAULT_MAP_SETTINGS.waterDepth3D,
+      blockRoads:
+        typeof parsed.blockRoads === 'boolean'
+          ? parsed.blockRoads
+          : DEFAULT_MAP_SETTINGS.blockRoads,
     };
   } catch {
     return { ...DEFAULT_MAP_SETTINGS };
@@ -65,7 +71,8 @@ export function applyMapVisibilitySettings(map: MapLibreMap, settings: MapSettin
       layer.id.startsWith('cubro-ground-') ||
       layer.id.startsWith('cubro-voxel-') ||
       layer.id.startsWith('cubro-route-') ||
-      layer.id === 'cubro-building-query'
+      layer.id === 'cubro-building-query' ||
+      layer.id === 'cubro-road-query'
     ) {
       continue;
     }
@@ -88,6 +95,9 @@ export function applyMapVisibilitySettings(map: MapLibreMap, settings: MapSettin
     } else if (srcLayer === 'building' || (!isSymbol && /building/i.test(layer.id))) {
       // Built-in smooth diagonal buildings are replaced by cubro-voxel-buildings
       visible = false;
+    } else if (!isSymbol && srcLayer === 'transportation') {
+      // Smooth Liberty roads hide when Minecraft block roads are enabled
+      visible = !settings.blockRoads;
     } else if (
       srcLayer === 'place' ||
       srcLayer === 'water_name' ||

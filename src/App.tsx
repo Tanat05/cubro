@@ -152,6 +152,7 @@ export default function App() {
       voxelControllerRef.current?.destroy();
       const controller = createVoxelGroundLayer(map);
       controller.setWaterDepthEnabled(settingsRef.current.waterDepth3D && is3DRef.current);
+      controller.setBlockRoadsEnabled(settingsRef.current.blockRoads);
       voxelControllerRef.current = controller;
 
       if (!map.getLayer(VOXEL_GROUND_LAYER_ID)) {
@@ -229,6 +230,7 @@ export default function App() {
     applyMapVisibilitySettings(map, settings);
     const depthActive = settings.waterDepth3D && is3D;
     voxelControllerRef.current?.setWaterDepthEnabled(depthActive);
+    voxelControllerRef.current?.setBlockRoadsEnabled(settings.blockRoads);
     voxelBuildingRef.current?.setVisible(settings.showBuildings);
     voxelBuildingRef.current?.setFlat2D(!is3D);
     voxelBuildingRef.current?.setWaterDepthEnabled(depthActive);
@@ -874,6 +876,23 @@ export default function App() {
                   aria-checked={settings.waterDepth3D}
                   className={`toggle-switch ${settings.waterDepth3D ? 'on' : ''}`}
                   onClick={() => toggleSetting('waterDepth3D')}
+                >
+                  <span className="toggle-knob" />
+                </button>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-label-wrap">
+                  <span className="setting-label">도로 블록 표현</span>
+                  <span className="setting-desc">도로를 마인크래프트 블록(아스팔트·조약돌·흙길)으로 표현</span>
+                </div>
+                <button
+                  id="toggle-block-roads"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.blockRoads}
+                  className={`toggle-switch ${settings.blockRoads ? 'on' : ''}`}
+                  onClick={() => toggleSetting('blockRoads')}
                 >
                   <span className="toggle-knob" />
                 </button>

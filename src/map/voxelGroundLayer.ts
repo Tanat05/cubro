@@ -10,6 +10,7 @@ import {
 } from '../textures/texturePackStore';
 import {
   GROUND_QUERY_LAYER_IDS,
+  ROAD_QUERY_LAYER_ID,
   loadBlockImageData,
 } from './groundTextures';
 
@@ -35,6 +36,7 @@ const ID_GRAY_CONCRETE = 8;
 
 const ATLAS_GRASS_SIDE = 9;
 const ATLAS_DIRT_PATH_SIDE = 10;
+const ID_ROAD_ASPHALT = 11;
 
 const ATLAS_KEYS: readonly BlockKey[] = [
   'grass_block_top', // 0
@@ -48,6 +50,7 @@ const ATLAS_KEYS: readonly BlockKey[] = [
   'gray_concrete', // 8
   'grass_block_side', // 9
   'dirt_path_side', // 10
+  'black_concrete', // 11
 ];
 
 const ATLAS_COUNT = ATLAS_KEYS.length;
@@ -65,6 +68,7 @@ const ATLAS_FALLBACK_RGB: readonly (readonly [number, number, number])[] = [
   [110, 113, 117], // gray_concrete
   [134, 96, 67], // grass_block_side
   [134, 96, 67], // dirt_path_side
+  [34, 36, 42], // black_concrete
 ];
 
 /** Side texture index in ATLAS_KEYS for vertical shoreline walls. */
@@ -78,6 +82,9 @@ const SIDE_TILE_FOR_BLOCK: readonly number[] = [
   ID_STONE, // 6: stone
   ID_COBBLESTONE, // 7: cobblestone
   ID_GRAY_CONCRETE, // 8: gray_concrete
+  ATLAS_GRASS_SIDE, // 9
+  ATLAS_DIRT_PATH_SIDE, // 10
+  ID_ROAD_ASPHALT, // 11: black_concrete
 ];
 
 const GROUND_VERT_SRC = `
@@ -118,7 +125,8 @@ vec3 minecraftMapColor(float blockId, vec2 cellIdx, vec2 gridParity) {
   if (blockId < 5.5) return vec3(0.592, 0.427, 0.302) * (checker > 0.5 ? 1.0 : 0.95); // dirt_path #976d4d
   if (blockId < 6.5) return vec3(0.439, 0.439, 0.439) * (checker > 0.5 ? 1.0 : 0.95); // stone #707070
   if (blockId < 7.5) return vec3(0.392, 0.392, 0.392) * (checker > 0.5 ? 1.0 : 0.95); // cobblestone #646464
-  return vec3(0.298, 0.298, 0.298) * (checker > 0.5 ? 1.0 : 0.94); // gray_concrete #4c4c4c
+  if (blockId < 10.5) return vec3(0.298, 0.298, 0.298) * (checker > 0.5 ? 1.0 : 0.94); // gray_concrete #4c4c4c
+  return vec3(0.180, 0.190, 0.220) * (checker > 0.5 ? 1.0 : 0.94); // black_concrete asphalt road
 }
 
 void main() {
@@ -399,6 +407,7 @@ export interface VoxelGroundController {
   layer: CustomLayerInterface;
   updateAtlas: (customPack: LoadedTexturePack | null) => Promise<void>;
   setWaterDepthEnabled: (enabled: boolean) => void;
+  setBlockRoadsEnabled: (enabled: boolean) => void;
   invalidate: () => void;
   destroy: () => void;
 }
@@ -442,6 +451,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   let atlasReady = false;
   let pendingAtlasData: Uint8Array | null = null;
   let waterDepthEnabled = true;
+  let blockRoadsEnabled = false;
 
   let gridActive = false;
   let gridMinBx = 0;
@@ -757,6 +767,55 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       }
     }
 
+    // Optional Minecraft block roads (stamped AFTER water so bridges cross cleanly over rivers)
+    if (blockRoadsEnabled && map.getLayer(ROAD_QUERY_LAYER_ID)) {
+      const roadFeatures = map.queryRenderedFeatures({ layers: [ROAD_QUERY_LAYER_ID] });
+      type RoadFeature = (typeof roadFeatures)[number];
+      const tiers: Array<{ blockId: number; width: number; features: RoadFeature[] }> = [
+        { blockId: ID_DIRT_PATH, width: Math.max(1, Math.round(2 / cellStep)), features: [] },
+        { blockId: ID_COBBLESTONE, width: Math.max(1, Math.round(5 / cellStep)), features: [] },
+        { blockId: ID_GRAY_CONCRETE, width: Math.max(2, Math.round(8 / cellStep)), features: [] },
+        { blockId: ID_ROAD_ASPHALT, width: Math.max(2, Math.round(12 / cellStep)), features: [] },
+      ];
+
+      for (const f of roadFeatures) {
+        const geom = f.geometry;
+        if (!geom || (geom.type !== 'LineString' && geom.type !== 'MultiLineString')) continue;
+        const props = (f.properties ?? {}) as Record<string, unknown>;
+        const cls = typeof props.class === 'string' ? props.class : '';
+        if (cls === 'path' || cls === 'footway' || cls === 'pedestrian' || cls === 'track' || cls === 'steps') {
+          tiers[0].features.push(f);
+        } else if (cls === 'minor' || cls === 'service' || cls === 'residential' || cls === 'unclassified') {
+          tiers[1].features.push(f);
+        } else if (cls === 'tertiary' || cls === 'secondary') {
+          tiers[2].features.push(f);
+        } else if (cls === 'primary' || cls === 'trunk' || cls === 'motorway') {
+          tiers[3].features.push(f);
+        }
+      }
+
+      for (const tier of tiers) {
+        if (tier.features.length === 0) continue;
+        stampMask(tier.blockId, (ctx) => {
+          ctx.lineWidth = tier.width;
+          ctx.lineJoin = 'miter';
+          ctx.lineCap = 'square';
+          for (const f of tier.features) {
+            const geom = f.geometry;
+            if (!geom) continue;
+            if (geom.type === 'LineString') {
+              strokeLineCoords(ctx, geom.coordinates as number[][], minBx, minBy, cellStep);
+            } else if (geom.type === 'MultiLineString') {
+              const lines = geom.coordinates as number[][][];
+              for (let l = 0; l < lines.length; l++) {
+                strokeLineCoords(ctx, lines[l], minBx, minBy, cellStep);
+              }
+            }
+          }
+        });
+      }
+    }
+
     const gridData = new Uint8Array(w * h * 4);
     for (let i = 0; i < w * h; i++) {
       const pIdx = i * 4;
@@ -1029,6 +1088,13 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     map.triggerRepaint();
   };
 
+  const setBlockRoadsEnabled = (enabled: boolean): void => {
+    if (blockRoadsEnabled === enabled) return;
+    blockRoadsEnabled = enabled;
+    scheduleRebuild(0);
+    map.triggerRepaint();
+  };
+
   const invalidate = (): void => {
     scheduleRebuild(0);
   };
@@ -1058,5 +1124,12 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     }
   };
 
-  return { layer, updateAtlas, setWaterDepthEnabled, invalidate, destroy };
+  return {
+    layer,
+    updateAtlas,
+    setWaterDepthEnabled,
+    setBlockRoadsEnabled,
+    invalidate,
+    destroy,
+  };
 }

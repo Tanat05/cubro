@@ -224,6 +224,7 @@ export function findVoxelGroundAnchorLayerId(map: MapLibreMap): string | undefin
 }
 
 export const BUILDING_QUERY_LAYER_ID = 'cubro-building-query';
+export const ROAD_QUERY_LAYER_ID = 'cubro-road-query';
 
 /**
  * Finds the first non-`cubro-` symbol layer so 3D voxel buildings render
@@ -386,6 +387,22 @@ export function applyGroundBlockLayers(map: MapLibreMap): void {
       paint: {
         'fill-color': '#000000',
         'fill-opacity': 0.001,
+      },
+    },
+    findVoxelGroundAnchorLayerId(map),
+  );
+
+  // 8. Near-invisible queryable road line source for optional Minecraft block roads
+  ensureLayer(
+    {
+      id: ROAD_QUERY_LAYER_ID,
+      type: 'line',
+      source: sourceId,
+      'source-layer': 'transportation',
+      paint: {
+        'line-color': '#000000',
+        'line-opacity': 0.001,
+        'line-width': 4,
       },
     },
     findVoxelGroundAnchorLayerId(map),
