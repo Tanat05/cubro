@@ -1,0 +1,29 @@
+{
+  "tileSize": 16,
+  "basePath": "./textures/blocks/",
+  "format": "png",
+  "note": "Original 16x16 voxel block PNGs using standard Minecraft Java Edition block filenames for 1:1 resource pack replacement.",
+  "blocks": [
+    "grass_block_top.png",
+    "oak_leaves.png",
+    "sand.png",
+    "water_still.png",
+    "dirt_path_top.png",
+    "cobblestone.png",
+    "stone.png",
+    "stone_bricks.png",
+    "deepslate_tiles.png",
+    "oak_planks.png",
+    "spruce_planks.png",
+    "oak_log.png",
+    "bricks.png",
+    "terracotta.png",
+    "hay_block_top.png",
+    "glass.png",
+    "glowstone.png",
+    "gray_concrete.png",
+    "black_concrete.png",
+    "white_concrete.png",
+    "snow.png"
+  ]
+}
