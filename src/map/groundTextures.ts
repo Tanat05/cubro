@@ -146,10 +146,38 @@ vec4 sampleMipLevel(sampler2D atlas, float tileId, vec2 tileUV, float tileCount,
     sz = 8.0;
     yOff = 16.0;
   }
-  vec2 px = floor(clamp(tileUV, vec2(0.0), vec2(0.9999)) * sz) + 0.5;
-  float u = (tileId * 16.0 + px.x) / (tileCount * 16.0);
-  float v = (yOff + px.y) / 32.0;
-  return texture2D(atlas, vec2(u, v));
+
+  float invW = 1.0 / (tileCount * 16.0);
+  float invH = 1.0 / 32.0;
+  float baseX = tileId * 16.0;
+
+  // Keep level 0 (close-up 16×16) razor-sharp pixel art
+  if (level < 0.5) {
+    vec2 px = floor(clamp(tileUV, vec2(0.0), vec2(0.9999)) * sz) + 0.5;
+    return texture2D(atlas, vec2((baseX + px.x) * invW, (yOff + px.y) * invH));
+  }
+
+  // Levels 1..4: exact in-tile bilinear interpolation (zero bleed, zero panning shimmer)
+  if (sz <= 1.5) {
+    return texture2D(atlas, vec2((baseX + 0.5) * invW, (yOff + 0.5) * invH));
+  }
+
+  vec2 uvPx = clamp(tileUV, vec2(0.0), vec2(1.0)) * sz - 0.5;
+  vec2 p0 = floor(uvPx);
+  vec2 f = fract(uvPx);
+  vec2 p1 = p0 + 1.0;
+
+  float x0 = clamp(p0.x, 0.0, sz - 1.0) + 0.5;
+  float x1 = clamp(p1.x, 0.0, sz - 1.0) + 0.5;
+  float y0 = clamp(p0.y, 0.0, sz - 1.0) + 0.5;
+  float y1 = clamp(p1.y, 0.0, sz - 1.0) + 0.5;
+
+  vec4 c00 = texture2D(atlas, vec2((baseX + x0) * invW, (yOff + y0) * invH));
+  vec4 c10 = texture2D(atlas, vec2((baseX + x1) * invW, (yOff + y0) * invH));
+  vec4 c01 = texture2D(atlas, vec2((baseX + x0) * invW, (yOff + y1) * invH));
+  vec4 c11 = texture2D(atlas, vec2((baseX + x1) * invW, (yOff + y1) * invH));
+
+  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
 }
 
 vec4 sampleMipAtlas(sampler2D atlas, float tileId, vec2 tileUV, float tileCount, float mipLevel) {

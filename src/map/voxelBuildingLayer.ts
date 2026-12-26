@@ -334,8 +334,9 @@ function computeBuildingOpacity(zoom: number): number {
   return (zoom - MIN_BUILDING_ZOOM) / (FADE_END_ZOOM - MIN_BUILDING_ZOOM);
 }
 
-function computeBuildingMipLevel(zoom: number): number {
-  return Math.max(0, Math.min(4, Math.log2(16 / Math.pow(2, zoom - 16))));
+function computeBuildingMipLevel(zoom: number, pitch: number): number {
+  const pitchBias = 0.5 + (Math.max(0, pitch) / 70) * 0.9;
+  return Math.max(0, Math.min(4, Math.log2(16 / Math.pow(2, zoom - 16)) + pitchBias));
 }
 
 function extractBuildingHeight(props: Record<string, unknown>): number {
@@ -417,12 +418,17 @@ function buildBuildingMesh(
   w: number,
   h: number,
   cellStep: number,
+  minBx: number,
+  minBy: number,
   waterDepthEnabled: boolean,
   flat2D: boolean,
 ): Float32Array {
   const stepM = cellStep / WORLD_BLOCKS;
   const invWorld = 1 / WORLD_BLOCKS;
   const bankOffset = waterDepthEnabled ? 1 : 0;
+  // 12 = LCM(3, 4) so mod(u, 3), mod(u, 4), and fract(u) stay locked to world coords on pan
+  const uOff = ((minBx % 12) + 12) % 12;
+  const vOff = ((minBy % 12) + 12) % 12;
   const out: number[] = [];
 
   for (let cy = 0; cy < h; cy++) {
@@ -440,10 +446,10 @@ function buildBuildingMesh(
       const zBase = (groundElev + bankOffset) * invWorld;
       const zTop = flat2D ? 0.000001 : zBase + bh * invWorld;
 
-      const u0 = cx * cellStep;
-      const u1 = (cx + 1) * cellStep;
-      const v0 = cy * cellStep;
-      const v1 = (cy + 1) * cellStep;
+      const u0 = uOff + cx * cellStep;
+      const u1 = uOff + (cx + 1) * cellStep;
+      const v0 = vOff + cy * cellStep;
+      const v1 = vOff + (cy + 1) * cellStep;
 
       // Top roof face (isRoof = 1, brightest)
       pushQuad(
@@ -733,6 +739,8 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       w,
       h,
       cellStep,
+      minBx,
+      minBy,
       waterDepthEnabled,
       flat2D,
     );
@@ -862,7 +870,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       shifted[14] = mainMatrix[2] * x0 + mainMatrix[6] * y0 + mainMatrix[14];
       shifted[15] = mainMatrix[3] * x0 + mainMatrix[7] * y0 + mainMatrix[15];
 
-      const mipLevel = computeBuildingMipLevel(zoom);
+      const mipLevel = computeBuildingMipLevel(zoom, map.getPitch());
 
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);

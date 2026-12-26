@@ -273,8 +273,9 @@ function computeOpacity(_zoom: number): number {
   return 1.0;
 }
 
-function computeMipLevel(zoom: number): number {
-  return Math.max(0, Math.min(4, Math.log2(16 / Math.pow(2, zoom - 16))));
+function computeMipLevel(zoom: number, pitch: number): number {
+  const pitchBias = 0.5 + (Math.max(0, pitch) / 70) * 0.9;
+  return Math.max(0, Math.min(4, Math.log2(16 / Math.pow(2, zoom - 16)) + pitchBias));
 }
 
 function urbanBlockId(cls: string): number {
@@ -1066,7 +1067,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       const zoom = map.getZoom();
       const opacity = computeOpacity(zoom);
       if (opacity <= 0.001) return;
-      const mipLevel = computeMipLevel(zoom);
+      const mipLevel = computeMipLevel(zoom, map.getPitch());
       const useWaterDepth = !flat2D && waterDepthEnabled && zoom >= 14.5;
 
       const mainMatrix = options.defaultProjectionData?.mainMatrix;
