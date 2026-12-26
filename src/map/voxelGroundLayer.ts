@@ -20,7 +20,7 @@ export const VOXEL_GROUND_LAYER_ID = 'cubro-voxel-ground';
  * At Seoul's latitude (37.5665°), 1 block ≈ 0.946m (~1m × 1m Minecraft block).
  */
 const WORLD_BLOCKS = 33554432;
-const MAX_GRID_DIM = 512;
+const MAX_GRID_DIM = 768;
 const TILE_PX = 16;
 
 const ID_GRASS = 0;
@@ -105,10 +105,11 @@ uniform float u_blockCount;
 uniform float u_opacity;
 uniform float u_passMode; // 0.0 = land only, 1.0 = water only
 uniform float u_detailBlend; // 0.0 = Minecraft filled_map palette, 1.0 = 16px block textures
+uniform vec2 u_gridParity; // Global cell origin parity (0 or 1) to lock checkerboard to world coords
 varying vec2 v_localBlock;
 
-vec3 minecraftMapColor(float blockId, vec2 cellIdx) {
-  float checker = mod(cellIdx.x + cellIdx.y, 2.0);
+vec3 minecraftMapColor(float blockId, vec2 cellIdx, vec2 gridParity) {
+  float checker = mod(cellIdx.x + cellIdx.y + gridParity.x + gridParity.y, 2.0);
   if (blockId < 0.5) return vec3(0.498, 0.698, 0.220) * (checker > 0.5 ? 1.0 : 0.96); // grass #7fb238
   if (blockId < 1.5) return vec3(0.000, 0.486, 0.000) * (checker > 0.5 ? 1.0 : 0.93); // oak_leaves #007c00
   if (blockId < 2.5) return vec3(0.251, 0.251, 1.000) * (checker > 0.5 ? 1.0 : 0.94); // water #4040ff
@@ -130,7 +131,7 @@ void main() {
   if (u_passMode < 0.5 && isWater) discard;
   if (u_passMode >= 0.5 && !isWater) discard;
 
-  vec3 mapColor = minecraftMapColor(blockId, clampedIdx);
+  vec3 mapColor = minecraftMapColor(blockId, clampedIdx, u_gridParity);
   vec3 rgb = mapColor;
 
   if (u_detailBlend > 0.001) {
@@ -246,19 +247,13 @@ function lngLatToBlock(lng: number, lat: number): [number, number] {
 }
 
 function pickCellStep(zoom: number): number {
-  if (zoom < 10.0) return 0; // Inactive — show biome color fallback
-  if (zoom >= 15.0) return 1; // Exact 1m × 1m blocks
-  if (zoom >= 14.0) return 2;
-  if (zoom >= 13.0) return 4;
-  if (zoom >= 12.0) return 8;
-  if (zoom >= 11.0) return 16;
-  return 32;
+  if (zoom >= 14.8) return 1; // Exact 1m × 1m blocks in close-up view
+  // Keep each Minecraft filled_map pixel roughly ~4 CSS px regardless of zoom-out level
+  return Math.pow(2, Math.max(0, Math.round(18 - zoom)));
 }
 
-function computeOpacity(zoom: number): number {
-  if (zoom <= 10.0) return 0;
-  if (zoom >= 10.6) return 1;
-  return (zoom - 10.0) / (10.6 - 10.0);
+function computeOpacity(_zoom: number): number {
+  return 1.0;
 }
 
 /**
@@ -431,6 +426,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   let gUOpacityLoc: WebGLUniformLocation | null = null;
   let gUPassModeLoc: WebGLUniformLocation | null = null;
   let gUDetailBlendLoc: WebGLUniformLocation | null = null;
+  let gUGridParityLoc: WebGLUniformLocation | null = null;
 
   // Wall shader locations
   let wAPosLoc = -1;
@@ -453,6 +449,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   let gridW = 0;
   let gridH = 0;
   let gridCellStep = 1;
+  let gridBaseStep = 1;
   let wallVertexCount = 0;
 
   let pendingGridData: {
@@ -584,7 +581,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     if (!gridActive) return false;
     const zoom = map.getZoom();
     const desiredStep = pickCellStep(zoom);
-    if (desiredStep !== gridCellStep) return false;
+    if (desiredStep !== gridBaseStep) return false;
 
     const bounds = map.getBounds();
     const [bx0, by0] = lngLatToBlock(bounds.getWest(), bounds.getNorth());
@@ -598,49 +595,35 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     if (destroyed || !offscreenCtx) return;
 
     const zoom = map.getZoom();
-    const cellStep = pickCellStep(zoom);
-    if (cellStep <= 0) {
-      gridActive = false;
-      pendingGridData = null;
-      map.triggerRepaint();
-      return;
-    }
+    const baseStep = pickCellStep(zoom);
+    let cellStep = baseStep;
 
     const bounds = map.getBounds();
-    const [rawMinBx, rawMinBy] = lngLatToBlock(bounds.getWest(), bounds.getNorth());
-    const [rawMaxBx, rawMaxBy] = lngLatToBlock(bounds.getEast(), bounds.getSouth());
+    const [viewMinBx, viewMinBy] = lngLatToBlock(bounds.getWest(), bounds.getNorth());
+    const [viewMaxBx, viewMaxBy] = lngLatToBlock(bounds.getEast(), bounds.getSouth());
 
-    const padX = Math.max(cellStep * 8, (rawMaxBx - rawMinBx) * 0.2);
-    const padY = Math.max(cellStep * 8, (rawMaxBy - rawMinBy) * 0.2);
+    const padX = Math.max(cellStep * 8, (viewMaxBx - viewMinBx) * 0.3);
+    const padY = Math.max(cellStep * 8, (viewMaxBy - viewMinBy) * 0.3);
 
-    let minBx = Math.floor((rawMinBx - padX) / cellStep) * cellStep;
-    let maxBx = Math.ceil((rawMaxBx + padX) / cellStep) * cellStep;
-    let minBy = Math.floor((rawMinBy - padY) / cellStep) * cellStep;
-    let maxBy = Math.ceil((rawMaxBy + padY) / cellStep) * cellStep;
+    const rawMinBx = Math.max(0, viewMinBx - padX);
+    const rawMinBy = Math.max(0, viewMinBy - padY);
+    const rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
+    const rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
 
-    // Clamp overly large tilted horizons to a centered MAX_GRID_DIM × MAX_GRID_DIM window
-    const spanW = Math.round((maxBx - minBx) / cellStep);
-    const spanH = Math.round((maxBy - minBy) / cellStep);
-    if (spanW > MAX_GRID_DIM || spanH > MAX_GRID_DIM) {
-      const center = map.getCenter();
-      const [cbx, cby] = lngLatToBlock(center.lng, center.lat);
-      const halfBlocks = Math.floor(MAX_GRID_DIM / 2) * cellStep;
-      if (spanW > MAX_GRID_DIM) {
-        const snappedCbx = Math.floor(cbx / cellStep) * cellStep;
-        minBx = snappedCbx - halfBlocks;
-        maxBx = minBx + MAX_GRID_DIM * cellStep;
-      }
-      if (spanH > MAX_GRID_DIM) {
-        const snappedCby = Math.floor(cby / cellStep) * cellStep;
-        minBy = snappedCby - halfBlocks;
-        maxBy = minBy + MAX_GRID_DIM * cellStep;
-      }
+    // Guarantee full-viewport coverage by doubling cellStep (power of 2) until it fits MAX_GRID_DIM
+    const maxCellStep = WORLD_BLOCKS / 64;
+    while (
+      cellStep < maxCellStep &&
+      (Math.ceil((rawMaxBx - rawMinBx) / cellStep) > MAX_GRID_DIM ||
+        Math.ceil((rawMaxBy - rawMinBy) / cellStep) > MAX_GRID_DIM)
+    ) {
+      cellStep *= 2;
     }
 
-    minBx = Math.max(0, minBx);
-    minBy = Math.max(0, minBy);
-    maxBx = Math.min(WORLD_BLOCKS, maxBx);
-    maxBy = Math.min(WORLD_BLOCKS, maxBy);
+    const minBx = Math.max(0, Math.floor(rawMinBx / cellStep) * cellStep);
+    const minBy = Math.max(0, Math.floor(rawMinBy / cellStep) * cellStep);
+    const maxBx = Math.min(WORLD_BLOCKS, Math.ceil(rawMaxBx / cellStep) * cellStep);
+    const maxBy = Math.min(WORLD_BLOCKS, Math.ceil(rawMaxBy / cellStep) * cellStep);
 
     const w = Math.max(1, Math.min(MAX_GRID_DIM, Math.round((maxBx - minBx) / cellStep)));
     const h = Math.max(1, Math.min(MAX_GRID_DIM, Math.round((maxBy - minBy) / cellStep)));
@@ -783,13 +766,17 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       gridData[pIdx + 3] = 255;
     }
 
-    const wallVerts = buildShorelineWallVertices(gridIds, w, h, cellStep);
+    const wallVerts =
+      waterDepthEnabled && zoom >= 14.5
+        ? buildShorelineWallVertices(gridIds, w, h, cellStep)
+        : new Float32Array(0);
 
     gridMinBx = minBx;
     gridMinBy = minBy;
     gridW = w;
     gridH = h;
     gridCellStep = cellStep;
+    gridBaseStep = baseStep;
     gridActive = true;
     pendingGridData = { data: gridData, w, h, wallVerts };
     map.triggerRepaint();
@@ -808,7 +795,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
 
   const onMove = () => {
     if (!isViewportInsideGrid()) {
-      scheduleRebuild(60);
+      scheduleRebuild(16);
     }
   };
   const onMoveEnd = () => scheduleRebuild(40);
@@ -842,6 +829,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         gUOpacityLoc = gl.getUniformLocation(groundProgram, 'u_opacity');
         gUPassModeLoc = gl.getUniformLocation(groundProgram, 'u_passMode');
         gUDetailBlendLoc = gl.getUniformLocation(groundProgram, 'u_detailBlend');
+        gUGridParityLoc = gl.getUniformLocation(groundProgram, 'u_gridParity');
       }
 
       wallProgram = linkProgram(gl, WALL_VERT_SRC, WALL_FRAG_SRC);
@@ -983,6 +971,11 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       gl.uniform1f(gUOpacityLoc, opacity);
       gl.uniform1f(gUPassModeLoc, 0.0);
       gl.uniform1f(gUDetailBlendLoc, detailBlend);
+      gl.uniform2f(
+        gUGridParityLoc,
+        Math.floor(gridMinBx / gridCellStep) & 1,
+        Math.floor(gridMinBy / gridCellStep) & 1,
+      );
       gl.uniform1i(gUGridTexLoc, 0);
       gl.uniform1i(gUAtlasTexLoc, 1);
 
@@ -1027,7 +1020,11 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   };
 
   const setWaterDepthEnabled = (enabled: boolean): void => {
+    const wasEnabled = waterDepthEnabled;
     waterDepthEnabled = enabled;
+    if (enabled && !wasEnabled && wallVertexCount === 0) {
+      scheduleRebuild(0);
+    }
     map.triggerRepaint();
   };
 
