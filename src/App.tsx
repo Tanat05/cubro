@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import maplibregl, { Map as MapLibreMap, Marker } from 'maplibre-gl';
+import {
+  BLOCK_KEYS,
+  clearSavedTexturePack,
+  getDefaultBlockTextureUrl,
+  loadTexturePackFromArchive,
+  restoreSavedTexturePack,
+  saveTexturePackArchive,
+  type LoadedTexturePack,
+} from './textures/texturePackStore';
 
 const SEOUL_CENTER: [number, number] = [126.978, 37.5665];
 const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
@@ -10,10 +19,16 @@ export default function App() {
   const mapRef = useRef<MapLibreMap | null>(null);
   const userMarkerRef = useRef<Marker | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [is3D, setIs3D] = useState(true);
   const [bearing, setBearing] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+
+  const [packModalOpen, setPackModalOpen] = useState(false);
+  const [customPack, setCustomPack] = useState<LoadedTexturePack | null>(null);
+  const [packLoading, setPackLoading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -23,8 +38,29 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
-    }, 2600);
+    }, 2800);
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    restoreSavedTexturePack().then((pack) => {
+      if (!cancelled && pack) {
+        setCustomPack(pack);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!packModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPackModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [packModalOpen]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -56,6 +92,34 @@ export default function App() {
       mapRef.current = null;
     };
   }, []);
+
+  const handleLoadPackFile = useCallback(
+    async (file: File) => {
+      setPackLoading(true);
+      try {
+        const loaded = await loadTexturePackFromArchive(file);
+        setCustomPack(loaded);
+        await saveTexturePackArchive(file);
+        showToast(`${loaded.name} 적용 완료 (${loaded.matchedCount}/${loaded.totalKeys}종)`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg === 'NO_MINECRAFT_TEXTURES') {
+          showToast('파일 안에서 마인크래프트 블록 텍스처를 찾지 못했어요');
+        } else {
+          showToast('텍스처 파일을 읽지 못했어요. .jar 또는 .zip 파일인지 확인해 주세요');
+        }
+      } finally {
+        setPackLoading(false);
+      }
+    },
+    [showToast],
+  );
+
+  const handleResetPack = useCallback(async () => {
+    setCustomPack(null);
+    await clearSavedTexturePack();
+    showToast('기본 텍스처로 복원했어요');
+  }, [showToast]);
 
   const handleZoomIn = () => {
     mapRef.current?.zoomIn({ duration: 220 });
@@ -208,7 +272,142 @@ export default function App() {
             <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
           </svg>
         </button>
+
+        <button
+          id="btn-texture-pack"
+          type="button"
+          className="ctrl-btn solo ctrl-pack-btn"
+          onClick={() => setPackModalOpen(true)}
+          title="텍스처 팩"
+          aria-label="텍스처 팩"
+        >
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" />
+            <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5" />
+          </svg>
+          {customPack && <span className="ctrl-active-dot" aria-hidden="true" />}
+        </button>
       </aside>
+
+      {packModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="텍스처 팩"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPackModalOpen(false);
+          }}
+        >
+          <div className="modal-card">
+            <header className="modal-header">
+              <div>
+                <h2 className="modal-title">텍스처 팩</h2>
+                <p className="modal-subtitle">
+                  원본 마인크래프트 .jar / .zip을 기기에서만 안전하게 불러와요
+                </p>
+              </div>
+              <button
+                id="btn-close-pack-modal"
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setPackModalOpen(false)}
+                aria-label="닫기"
+              >
+                닫기
+              </button>
+            </header>
+
+            <div className="modal-body">
+              <div className="pack-status-row">
+                <span className={`pack-status-badge ${customPack ? 'active' : ''}`}>
+                  {customPack
+                    ? `적용됨 · ${customPack.name} (${customPack.matchedCount}종)`
+                    : '기본 텍스처 사용 중'}
+                </span>
+              </div>
+
+              <div
+                className={`pack-dropzone ${dragOver ? 'drag-over' : ''}`}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOver(true);
+                }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOver(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void handleLoadPackFile(file);
+                }}
+              >
+                <input
+                  ref={fileInputRef}
+                  id="input-texture-pack"
+                  type="file"
+                  accept=".jar,.zip,application/java-archive,application/zip"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleLoadPackFile(file);
+                    e.target.value = '';
+                  }}
+                />
+                <p className="pack-drop-title">파일을 끌어다 놓거나 버튼을 눌러 주세요</p>
+                <p className="pack-drop-hint">
+                  경로 예시: <code>.minecraft/versions/&lt;버전&gt;/&lt;버전&gt;.jar</code>
+                  <br />
+                  서버에 업로드되지 않고 이 기기에만 저장돼요.
+                </p>
+                <div className="pack-actions">
+                  <button
+                    id="btn-load-pack"
+                    type="button"
+                    className="btn-primary"
+                    disabled={packLoading}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    {packLoading ? '불러오는 중...' : '마크 .jar / .zip 불러오기'}
+                  </button>
+                  {customPack && (
+                    <button
+                      id="btn-reset-pack"
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => void handleResetPack()}
+                    >
+                      기본값 복원
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <section>
+                <h3 className="pack-grid-title">
+                  적용된 블록 텍스처 ({customPack ? customPack.matchedCount : BLOCK_KEYS.length}/
+                  {BLOCK_KEYS.length})
+                </h3>
+                <div className="pack-grid">
+                  {BLOCK_KEYS.map((key) => {
+                    const customUrl = customPack?.textures[key];
+                    const src = customUrl ?? getDefaultBlockTextureUrl(key);
+                    return (
+                      <div
+                        key={key}
+                        className={`pack-tile ${customUrl ? 'is-custom' : ''}`}
+                        title={key}
+                      >
+                        <img src={src} alt={key} className="pack-tile-img" />
+                        <span className="pack-tile-label">{key.replace(/_/g, ' ')}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div className="toast" role="status" aria-live="polite">
