@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import maplibregl, { Map as MapLibreMap, Marker } from 'maplibre-gl';
 import {
   BLOCK_KEYS,
@@ -18,10 +18,28 @@ import {
   VOXEL_GROUND_LAYER_ID,
   type VoxelGroundController,
 } from './map/voxelGroundLayer';
+import {
+  applyMapVisibilitySettings,
+  clearRouteOnMap,
+  fetchRoute,
+  formatDistance,
+  formatDuration,
+  loadMapSettings,
+  renderRouteOnMap,
+  saveMapSettings,
+  searchPlaces,
+  type MapSettings,
+  type PlaceResult,
+  type RouteCoord,
+  type RouteMode,
+  type RouteResult,
+} from './map/mapFeatures';
 
 const SEOUL_CENTER: [number, number] = [126.978, 37.5665];
 const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 const DEFAULT_PITCH = 45;
+
+type BottomPanel = 'search' | 'route' | 'settings' | null;
 
 export default function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -29,6 +47,7 @@ export default function App() {
   const voxelControllerRef = useRef<VoxelGroundController | null>(null);
   const styleLoadedRef = useRef(false);
   const userMarkerRef = useRef<Marker | null>(null);
+  const searchMarkerRef = useRef<Marker | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -42,6 +61,28 @@ export default function App() {
   customPackRef.current = customPack;
   const [packLoading, setPackLoading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+
+  // Bottom control bar & settings
+  const [activePanel, setActivePanel] = useState<BottomPanel>(null);
+  const [settings, setSettings] = useState<MapSettings>(() => loadMapSettings());
+  const settingsRef = useRef<MapSettings>(settings);
+  settingsRef.current = settings;
+
+  // Search state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<PlaceResult[]>([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchSubmitted, setSearchSubmitted] = useState(false);
+  const [selectedPlace, setSelectedPlace] = useState<PlaceResult | null>(null);
+
+  // Route state
+  const [routeFromText, setRouteFromText] = useState('');
+  const [routeToText, setRouteToText] = useState('');
+  const [routeFromCoord, setRouteFromCoord] = useState<RouteCoord | null>(null);
+  const [routeToCoord, setRouteToCoord] = useState<RouteCoord | null>(null);
+  const [routeMode, setRouteMode] = useState<RouteMode>('driving');
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [routeResult, setRouteResult] = useState<RouteResult | null>(null);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -67,13 +108,18 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!packModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPackModalOpen(false);
+      if (e.key === 'Escape') {
+        if (packModalOpen) {
+          setPackModalOpen(false);
+        } else if (activePanel) {
+          setActivePanel(null);
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [packModalOpen]);
+  }, [packModalOpen, activePanel]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -92,9 +138,11 @@ export default function App() {
     map.on('style.load', () => {
       styleLoadedRef.current = true;
       applyGroundBlockLayers(map);
+      applyMapVisibilitySettings(map, settingsRef.current);
 
       voxelControllerRef.current?.destroy();
       const controller = createVoxelGroundLayer(map);
+      controller.setWaterDepthEnabled(settingsRef.current.waterDepth3D);
       voxelControllerRef.current = controller;
 
       if (!map.getLayer(VOXEL_GROUND_LAYER_ID)) {
@@ -119,6 +167,8 @@ export default function App() {
       voxelControllerRef.current = null;
       userMarkerRef.current?.remove();
       userMarkerRef.current = null;
+      searchMarkerRef.current?.remove();
+      searchMarkerRef.current = null;
       map.remove();
       mapRef.current = null;
     };
@@ -139,6 +189,19 @@ export default function App() {
       cancelled = true;
     };
   }, [customPack]);
+
+  // Apply and persist map settings live
+  useEffect(() => {
+    saveMapSettings(settings);
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current) return;
+    applyMapVisibilitySettings(map, settings);
+    voxelControllerRef.current?.setWaterDepthEnabled(settings.waterDepth3D);
+  }, [settings]);
+
+  const toggleSetting = useCallback((key: keyof MapSettings) => {
+    setSettings((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
 
   const handleLoadPackFile = useCallback(
     async (file: File) => {
@@ -228,6 +291,165 @@ export default function App() {
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
     );
+  };
+
+  const handleSearchSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const q = searchQuery.trim();
+    if (!q) return;
+    setSearchLoading(true);
+    setSearchSubmitted(true);
+    try {
+      const results = await searchPlaces(q);
+      setSearchResults(results);
+      if (results.length === 0) {
+        showToast('검색 결과가 없어요');
+      }
+    } catch {
+      showToast('장소 검색에 실패했어요. 잠시 후 다시 시도해 주세요');
+    } finally {
+      setSearchLoading(false);
+    }
+  };
+
+  const handleSelectPlace = (place: PlaceResult) => {
+    setSelectedPlace(place);
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (!searchMarkerRef.current) {
+      searchMarkerRef.current = new maplibregl.Marker({ color: '#03c75a' })
+        .setLngLat([place.lng, place.lat])
+        .addTo(map);
+    } else {
+      searchMarkerRef.current.setLngLat([place.lng, place.lat]);
+    }
+
+    map.flyTo({
+      center: [place.lng, place.lat],
+      zoom: 16.5,
+      pitch: is3D ? DEFAULT_PITCH : 0,
+      duration: 850,
+      essential: true,
+    });
+  };
+
+  const handleRouteHereFromSearch = () => {
+    if (!selectedPlace) return;
+    setRouteToText(selectedPlace.name);
+    setRouteToCoord({
+      lng: selectedPlace.lng,
+      lat: selectedPlace.lat,
+      label: selectedPlace.name,
+    });
+    setActivePanel('route');
+  };
+
+  const handleUseMyLocationForStart = () => {
+    if (!('geolocation' in navigator)) {
+      showToast('이 브라우저에서는 위치 기능을 지원하지 않아요');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setRouteFromCoord({
+          lng: pos.coords.longitude,
+          lat: pos.coords.latitude,
+          label: '내 위치',
+        });
+        setRouteFromText('내 위치');
+        showToast('출발지를 내 위치로 설정했어요');
+      },
+      () => {
+        showToast('현재 위치를 가져오지 못했어요');
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
+    );
+  };
+
+  const handleSwapRoute = () => {
+    setRouteFromText(routeToText);
+    setRouteToText(routeFromText);
+    setRouteFromCoord(routeToCoord);
+    setRouteToCoord(routeFromCoord);
+  };
+
+  const handleFindRoute = async (e: FormEvent) => {
+    e.preventDefault();
+    const map = mapRef.current;
+    if (!map) return;
+
+    const fromLabel = routeFromText.trim();
+    const toLabel = routeToText.trim();
+    if (!fromLabel || !toLabel) {
+      showToast('출발지와 도착지를 모두 입력해 주세요');
+      return;
+    }
+
+    setRouteLoading(true);
+    try {
+      let from = routeFromCoord && routeFromCoord.label === fromLabel ? routeFromCoord : null;
+      let to = routeToCoord && routeToCoord.label === toLabel ? routeToCoord : null;
+
+      if (!from) {
+        const res = await searchPlaces(fromLabel);
+        if (res.length === 0) {
+          showToast('출발지를 찾지 못했어요');
+          return;
+        }
+        from = { lng: res[0].lng, lat: res[0].lat, label: res[0].name };
+        setRouteFromCoord(from);
+        setRouteFromText(res[0].name);
+      }
+
+      if (!to) {
+        const res = await searchPlaces(toLabel);
+        if (res.length === 0) {
+          showToast('도착지를 찾지 못했어요');
+          return;
+        }
+        to = { lng: res[0].lng, lat: res[0].lat, label: res[0].name };
+        setRouteToCoord(to);
+        setRouteToText(res[0].name);
+      }
+
+      const route = await fetchRoute(from, to, routeMode);
+      setRouteResult(route);
+      renderRouteOnMap(map, route.geometry);
+
+      const coords = route.geometry.coordinates;
+      if (coords.length > 0) {
+        const bounds = new maplibregl.LngLatBounds(
+          coords[0] as [number, number],
+          coords[0] as [number, number],
+        );
+        for (const c of coords) {
+          bounds.extend(c as [number, number]);
+        }
+        map.fitBounds(bounds, {
+          padding: { top: 80, bottom: 260, left: 48, right: 64 },
+          duration: 750,
+          maxZoom: 16.5,
+        });
+      }
+      showToast(`${formatDuration(route.durationSeconds)} · ${formatDistance(route.distanceMeters)}`);
+    } catch {
+      showToast('경로를 찾지 못했어요. 잠시 후 다시 시도해 주세요');
+    } finally {
+      setRouteLoading(false);
+    }
+  };
+
+  const handleClearRoute = () => {
+    setRouteResult(null);
+    if (mapRef.current) {
+      clearRouteOnMap(mapRef.current);
+    }
+    showToast('경로를 지웠어요');
+  };
+
+  const togglePanel = (panel: Exclude<BottomPanel, null>) => {
+    setActivePanel((prev) => (prev === panel ? null : panel));
   };
 
   return (
@@ -335,6 +557,350 @@ export default function App() {
           {customPack && <span className="ctrl-active-dot" aria-hidden="true" />}
         </button>
       </aside>
+
+      {/* Slide-up Bottom Sheet Panels */}
+      {activePanel === 'search' && (
+        <section className="bottom-sheet" aria-label="위치 검색">
+          <header className="sheet-header">
+            <h2 className="sheet-title">위치 검색</h2>
+            <button
+              type="button"
+              className="modal-close-btn"
+              onClick={() => setActivePanel(null)}
+            >
+              닫기
+            </button>
+          </header>
+          <div className="sheet-body">
+            <form className="sheet-search-form" onSubmit={(e) => void handleSearchSubmit(e)}>
+              <input
+                id="input-search-place"
+                type="text"
+                className="sheet-input"
+                placeholder="장소, 주소, 역 이름을 검색해 보세요"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                autoFocus
+              />
+              <button
+                id="btn-search-submit"
+                type="submit"
+                className="btn-primary"
+                disabled={searchLoading}
+              >
+                {searchLoading ? '검색 중' : '검색'}
+              </button>
+            </form>
+
+            {selectedPlace && (
+              <div className="selected-place-card">
+                <div className="selected-place-info">
+                  <span className="selected-place-name">{selectedPlace.name}</span>
+                  <span className="selected-place-sub">{selectedPlace.address}</span>
+                </div>
+                <button
+                  id="btn-search-route-here"
+                  type="button"
+                  className="btn-primary"
+                  onClick={handleRouteHereFromSearch}
+                >
+                  여기로 길찾기
+                </button>
+              </div>
+            )}
+
+            {searchLoading ? (
+              <p className="sheet-empty">장소를 찾고 있어요...</p>
+            ) : searchResults.length > 0 ? (
+              <div className="result-list">
+                {searchResults.map((place) => (
+                  <button
+                    key={place.id}
+                    type="button"
+                    className="result-item"
+                    onClick={() => handleSelectPlace(place)}
+                  >
+                    <span className="result-name">{place.name}</span>
+                    <span className="result-address">{place.address}</span>
+                  </button>
+                ))}
+              </div>
+            ) : searchSubmitted ? (
+              <p className="sheet-empty">일치하는 장소를 찾지 못했어요</p>
+            ) : (
+              <p className="sheet-empty">예: 서울역, 남산타워, 경복궁</p>
+            )}
+          </div>
+        </section>
+      )}
+
+      {activePanel === 'route' && (
+        <section className="bottom-sheet" aria-label="길찾기">
+          <header className="sheet-header">
+            <h2 className="sheet-title">길찾기</h2>
+            <button
+              type="button"
+              className="modal-close-btn"
+              onClick={() => setActivePanel(null)}
+            >
+              닫기
+            </button>
+          </header>
+          <div className="sheet-body">
+            <form className="route-inputs" onSubmit={(e) => void handleFindRoute(e)}>
+              <div className="route-row">
+                <input
+                  id="input-route-from"
+                  type="text"
+                  className="sheet-input"
+                  placeholder="출발지 입력"
+                  value={routeFromText}
+                  onChange={(e) => {
+                    setRouteFromText(e.target.value);
+                    setRouteFromCoord(null);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="route-chip-btn"
+                  onClick={handleUseMyLocationForStart}
+                >
+                  내 위치
+                </button>
+              </div>
+
+              <div className="route-row">
+                <input
+                  id="input-route-to"
+                  type="text"
+                  className="sheet-input"
+                  placeholder="도착지 입력"
+                  value={routeToText}
+                  onChange={(e) => {
+                    setRouteToText(e.target.value);
+                    setRouteToCoord(null);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="route-chip-btn"
+                  onClick={handleSwapRoute}
+                  title="출발/도착 바꾸기"
+                >
+                  전환
+                </button>
+              </div>
+
+              <div className="route-mode-row">
+                <div className="route-mode-pills">
+                  <button
+                    type="button"
+                    className={`mode-pill ${routeMode === 'driving' ? 'active' : ''}`}
+                    onClick={() => setRouteMode('driving')}
+                  >
+                    자동차
+                  </button>
+                  <button
+                    type="button"
+                    className={`mode-pill ${routeMode === 'foot' ? 'active' : ''}`}
+                    onClick={() => setRouteMode('foot')}
+                  >
+                    도보
+                  </button>
+                </div>
+                <button
+                  id="btn-find-route"
+                  type="submit"
+                  className="btn-primary"
+                  disabled={routeLoading}
+                >
+                  {routeLoading ? '탐색 중...' : '경로 찾기'}
+                </button>
+              </div>
+            </form>
+
+            {routeResult && (
+              <div className="route-summary">
+                <div className="route-stats">
+                  <span className="route-duration">{formatDuration(routeResult.durationSeconds)}</span>
+                  <span className="route-distance">{formatDistance(routeResult.distanceMeters)}</span>
+                </div>
+                <button
+                  id="btn-clear-route"
+                  type="button"
+                  className="btn-secondary"
+                  onClick={handleClearRoute}
+                >
+                  경로 지우기
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {activePanel === 'settings' && (
+        <section className="bottom-sheet" aria-label="지도 설정">
+          <header className="sheet-header">
+            <h2 className="sheet-title">설정</h2>
+            <button
+              type="button"
+              className="modal-close-btn"
+              onClick={() => setActivePanel(null)}
+            >
+              닫기
+            </button>
+          </header>
+          <div className="sheet-body">
+            <div className="setting-list">
+              <div className="setting-row">
+                <div className="setting-label-wrap">
+                  <span className="setting-label">지명 표시</span>
+                  <span className="setting-desc">도시, 동네, 강·바다 이름 표시</span>
+                </div>
+                <button
+                  id="toggle-place-labels"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.showPlaceLabels}
+                  className={`toggle-switch ${settings.showPlaceLabels ? 'on' : ''}`}
+                  onClick={() => toggleSetting('showPlaceLabels')}
+                >
+                  <span className="toggle-knob" />
+                </button>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-label-wrap">
+                  <span className="setting-label">도로명 표시</span>
+                  <span className="setting-desc">도로 번호 및 길 이름 라벨</span>
+                </div>
+                <button
+                  id="toggle-road-labels"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.showRoadLabels}
+                  className={`toggle-switch ${settings.showRoadLabels ? 'on' : ''}`}
+                  onClick={() => toggleSetting('showRoadLabels')}
+                >
+                  <span className="toggle-knob" />
+                </button>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-label-wrap">
+                  <span className="setting-label">가게·POI 표시</span>
+                  <span className="setting-desc">주변 시설 및 상점 아이콘</span>
+                </div>
+                <button
+                  id="toggle-poi-labels"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.showPoiLabels}
+                  className={`toggle-switch ${settings.showPoiLabels ? 'on' : ''}`}
+                  onClick={() => toggleSetting('showPoiLabels')}
+                >
+                  <span className="toggle-knob" />
+                </button>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-label-wrap">
+                  <span className="setting-label">건물 표시</span>
+                  <span className="setting-desc">지도 위 건물 외형 및 3D 입체</span>
+                </div>
+                <button
+                  id="toggle-buildings"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.showBuildings}
+                  className={`toggle-switch ${settings.showBuildings ? 'on' : ''}`}
+                  onClick={() => toggleSetting('showBuildings')}
+                >
+                  <span className="toggle-knob" />
+                </button>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-label-wrap">
+                  <span className="setting-label">수면 1m 입체 깊이</span>
+                  <span className="setting-desc">확대 시 강·바다를 육지보다 1m 낮게 표현</span>
+                </div>
+                <button
+                  id="toggle-water-depth"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.waterDepth3D}
+                  className={`toggle-switch ${settings.waterDepth3D ? 'on' : ''}`}
+                  onClick={() => toggleSetting('waterDepth3D')}
+                >
+                  <span className="toggle-knob" />
+                </button>
+              </div>
+            </div>
+
+            <button
+              id="btn-open-pack-from-settings"
+              type="button"
+              className="setting-link-btn"
+              onClick={() => {
+                setActivePanel(null);
+                setPackModalOpen(true);
+              }}
+            >
+              <span>텍스처 팩 관리</span>
+              <span style={{ color: 'var(--color-text-muted)', fontSize: '12px' }}>
+                {customPack ? customPack.name : '기본 텍스처'}
+              </span>
+            </button>
+
+            <p className="setting-footer-version">Cubro v{__APP_VERSION__}</p>
+          </div>
+        </section>
+      )}
+
+      {/* Floating Bottom Control Bar */}
+      <nav className="bottom-bar" aria-label="하단 제어바">
+        <button
+          id="tab-search"
+          type="button"
+          className={`bottom-bar-btn ${activePanel === 'search' ? 'active' : ''}`}
+          onClick={() => togglePanel('search')}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20l-3.5-3.5" />
+          </svg>
+          <span>위치 검색</span>
+        </button>
+
+        <button
+          id="tab-route"
+          type="button"
+          className={`bottom-bar-btn ${activePanel === 'route' ? 'active' : ''}`}
+          onClick={() => togglePanel('route')}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="6" cy="18" r="2.5" />
+            <circle cx="18" cy="6" r="2.5" />
+            <path d="M8.5 18H13a3 3 0 0 0 0-6h-2a3 3 0 0 1 0-6h4.5" />
+          </svg>
+          <span>길찾기</span>
+        </button>
+
+        <button
+          id="tab-settings"
+          type="button"
+          className={`bottom-bar-btn ${activePanel === 'settings' ? 'active' : ''}`}
+          onClick={() => togglePanel('settings')}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.42 1.08H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          <span>설정</span>
+        </button>
+      </nav>
 
       {packModalOpen && (
         <div

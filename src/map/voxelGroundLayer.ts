@@ -104,7 +104,21 @@ uniform float u_cellStep;
 uniform float u_blockCount;
 uniform float u_opacity;
 uniform float u_passMode; // 0.0 = land only, 1.0 = water only
+uniform float u_detailBlend; // 0.0 = Minecraft filled_map palette, 1.0 = 16px block textures
 varying vec2 v_localBlock;
+
+vec3 minecraftMapColor(float blockId, vec2 cellIdx) {
+  float checker = mod(cellIdx.x + cellIdx.y, 2.0);
+  if (blockId < 0.5) return vec3(0.498, 0.698, 0.220) * (checker > 0.5 ? 1.0 : 0.96); // grass #7fb238
+  if (blockId < 1.5) return vec3(0.000, 0.486, 0.000) * (checker > 0.5 ? 1.0 : 0.93); // oak_leaves #007c00
+  if (blockId < 2.5) return vec3(0.251, 0.251, 1.000) * (checker > 0.5 ? 1.0 : 0.94); // water #4040ff
+  if (blockId < 3.5) return vec3(0.969, 0.914, 0.639) * (checker > 0.5 ? 1.0 : 0.97); // sand #f7e9a3
+  if (blockId < 4.5) return vec3(1.000, 1.000, 1.000) * (checker > 0.5 ? 1.0 : 0.96); // snow #ffffff
+  if (blockId < 5.5) return vec3(0.592, 0.427, 0.302) * (checker > 0.5 ? 1.0 : 0.95); // dirt_path #976d4d
+  if (blockId < 6.5) return vec3(0.439, 0.439, 0.439) * (checker > 0.5 ? 1.0 : 0.95); // stone #707070
+  if (blockId < 7.5) return vec3(0.392, 0.392, 0.392) * (checker > 0.5 ? 1.0 : 0.95); // cobblestone #646464
+  return vec3(0.298, 0.298, 0.298) * (checker > 0.5 ? 1.0 : 0.94); // gray_concrete #4c4c4c
+}
 
 void main() {
   vec2 cellIdx = floor(v_localBlock / u_cellStep);
@@ -116,14 +130,18 @@ void main() {
   if (u_passMode < 0.5 && isWater) discard;
   if (u_passMode >= 0.5 && !isWater) discard;
 
-  // World-locked 1m × 1m UV — never locked to screen pixels
-  vec2 blockUV = fract(v_localBlock);
-  vec2 tileUV = clamp(blockUV, vec2(0.01), vec2(0.99));
-  vec2 atlasUV = vec2((blockId + tileUV.x) / u_blockCount, tileUV.y);
-  vec4 texColor = texture2D(u_atlasTex, atlasUV);
+  vec3 mapColor = minecraftMapColor(blockId, clampedIdx);
+  vec3 rgb = mapColor;
 
-  // Subtle depth darkening for recessed water
-  vec3 rgb = isWater ? texColor.rgb * 0.96 : texColor.rgb;
+  if (u_detailBlend > 0.001) {
+    // World-locked 1m × 1m UV — never locked to screen pixels
+    vec2 blockUV = fract(v_localBlock);
+    vec2 tileUV = clamp(blockUV, vec2(0.01), vec2(0.99));
+    vec2 atlasUV = vec2((blockId + tileUV.x) / u_blockCount, tileUV.y);
+    vec4 texColor = texture2D(u_atlasTex, atlasUV);
+    vec3 blockRgb = isWater ? texColor.rgb * 0.96 : texColor.rgb;
+    rgb = mix(mapColor, blockRgb, u_detailBlend);
+  }
 
   // Premultiplied alpha to match MapLibre's default blend mode
   gl_FragColor = vec4(rgb * u_opacity, u_opacity);
@@ -228,17 +246,29 @@ function lngLatToBlock(lng: number, lat: number): [number, number] {
 }
 
 function pickCellStep(zoom: number): number {
-  if (zoom < 12.8) return 0; // Inactive — show biome color fallback
+  if (zoom < 10.0) return 0; // Inactive — show biome color fallback
   if (zoom >= 15.0) return 1; // Exact 1m × 1m blocks
   if (zoom >= 14.0) return 2;
   if (zoom >= 13.0) return 4;
-  return 8;
+  if (zoom >= 12.0) return 8;
+  if (zoom >= 11.0) return 16;
+  return 32;
 }
 
 function computeOpacity(zoom: number): number {
-  if (zoom <= 12.8) return 0;
-  if (zoom >= 13.6) return 1;
-  return (zoom - 12.8) / (13.6 - 12.8);
+  if (zoom <= 10.0) return 0;
+  if (zoom >= 10.6) return 1;
+  return (zoom - 10.0) / (10.6 - 10.0);
+}
+
+/**
+ * Smoothly transitions from Minecraft `filled_map` flat pixel palette (zoom <= 14.8)
+ * to crisp 16×16 world-locked block textures (zoom >= 16.0) to prevent moiré noise.
+ */
+function computeDetailBlend(zoom: number): number {
+  if (zoom <= 14.8) return 0;
+  if (zoom >= 16.0) return 1;
+  return (zoom - 14.8) / (16.0 - 14.8);
 }
 
 function urbanBlockId(cls: string): number {
@@ -373,6 +403,7 @@ function buildShorelineWallVertices(
 export interface VoxelGroundController {
   layer: CustomLayerInterface;
   updateAtlas: (customPack: LoadedTexturePack | null) => Promise<void>;
+  setWaterDepthEnabled: (enabled: boolean) => void;
   invalidate: () => void;
   destroy: () => void;
 }
@@ -399,6 +430,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   let gUBlockCountLoc: WebGLUniformLocation | null = null;
   let gUOpacityLoc: WebGLUniformLocation | null = null;
   let gUPassModeLoc: WebGLUniformLocation | null = null;
+  let gUDetailBlendLoc: WebGLUniformLocation | null = null;
 
   // Wall shader locations
   let wAPosLoc = -1;
@@ -413,6 +445,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
 
   let atlasReady = false;
   let pendingAtlasData: Uint8Array | null = null;
+  let waterDepthEnabled = true;
 
   let gridActive = false;
   let gridMinBx = 0;
@@ -808,6 +841,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         gUBlockCountLoc = gl.getUniformLocation(groundProgram, 'u_blockCount');
         gUOpacityLoc = gl.getUniformLocation(groundProgram, 'u_opacity');
         gUPassModeLoc = gl.getUniformLocation(groundProgram, 'u_passMode');
+        gUDetailBlendLoc = gl.getUniformLocation(groundProgram, 'u_detailBlend');
       }
 
       wallProgram = linkProgram(gl, WALL_VERT_SRC, WALL_FRAG_SRC);
@@ -896,8 +930,11 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
 
       if (!atlasReady || !atlasTex || !gridActive || !gridTex) return;
 
-      const opacity = computeOpacity(map.getZoom());
+      const zoom = map.getZoom();
+      const opacity = computeOpacity(zoom);
       if (opacity <= 0.001) return;
+      const detailBlend = computeDetailBlend(zoom);
+      const useWaterDepth = waterDepthEnabled && zoom >= 14.5;
 
       const mainMatrix = options.defaultProjectionData?.mainMatrix;
       if (!mainMatrix) return;
@@ -945,19 +982,20 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       gl.uniform1f(gUBlockCountLoc, ATLAS_COUNT);
       gl.uniform1f(gUOpacityLoc, opacity);
       gl.uniform1f(gUPassModeLoc, 0.0);
+      gl.uniform1f(gUDetailBlendLoc, detailBlend);
       gl.uniform1i(gUGridTexLoc, 0);
       gl.uniform1i(gUAtlasTexLoc, 1);
 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-      // Pass 2: Recessed water top faces (z = -1 block)
-      gl.uniform1f(gUZOffsetLoc, -1.0 / WORLD_BLOCKS);
+      // Pass 2: Water top faces (recessed 1m when zoomed in & enabled, flat on map zoom-out)
+      gl.uniform1f(gUZOffsetLoc, useWaterDepth ? -1.0 / WORLD_BLOCKS : 0.0);
       gl.uniform1f(gUPassModeLoc, 1.0);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.disableVertexAttribArray(gAUvLoc);
 
-      // Pass 3: 1m vertical shoreline cliff walls (grass_block_side, dirt_path_side, etc.)
-      if (wallProgram && wallBuffer && wallVertexCount > 0) {
+      // Pass 3: 1m vertical shoreline cliff walls (skipped when zoomed out to prevent flicker)
+      if (useWaterDepth && wallProgram && wallBuffer && wallVertexCount > 0) {
         gl.useProgram(wallProgram);
         gl.bindBuffer(gl.ARRAY_BUFFER, wallBuffer);
 
@@ -986,6 +1024,11 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
 
       gl.depthMask(false);
     },
+  };
+
+  const setWaterDepthEnabled = (enabled: boolean): void => {
+    waterDepthEnabled = enabled;
+    map.triggerRepaint();
   };
 
   const invalidate = (): void => {
@@ -1017,5 +1060,5 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     }
   };
 
-  return { layer, updateAtlas, invalidate, destroy };
+  return { layer, updateAtlas, setWaterDepthEnabled, invalidate, destroy };
 }
