@@ -56,27 +56,26 @@ type BottomPanel = 'search' | 'route' | 'settings' | null;
 function createMinecraftMapPointerElement(): HTMLDivElement {
   const el = document.createElement('div');
   el.className = 'user-location-marker';
-  el.innerHTML = `<svg viewBox="0 0 8 7" width="24" height="21" shape-rendering="crispEdges" aria-hidden="true">
-    <rect x="3" y="0" width="2" height="1" fill="#000000" />
-    <rect x="2" y="1" width="1" height="1" fill="#000000" />
-    <rect x="3" y="1" width="1" height="1" fill="#FFFFFF" />
-    <rect x="4" y="1" width="1" height="1" fill="#E2E2E2" />
-    <rect x="5" y="1" width="1" height="1" fill="#000000" />
-    <rect x="1" y="2" width="1" height="1" fill="#000000" />
-    <rect x="2" y="2" width="2" height="1" fill="#FFFFFF" />
-    <rect x="4" y="2" width="2" height="1" fill="#E2E2E2" />
-    <rect x="6" y="2" width="1" height="1" fill="#000000" />
-    <rect x="0" y="3" width="1" height="2" fill="#000000" />
-    <rect x="1" y="3" width="3" height="2" fill="#FFFFFF" />
-    <rect x="4" y="3" width="3" height="2" fill="#E2E2E2" />
-    <rect x="7" y="3" width="1" height="2" fill="#000000" />
-    <rect x="0" y="5" width="1" height="1" fill="#000000" />
-    <rect x="1" y="5" width="2" height="1" fill="#FFFFFF" />
-    <rect x="3" y="5" width="2" height="1" fill="#000000" />
-    <rect x="5" y="5" width="2" height="1" fill="#E2E2E2" />
-    <rect x="7" y="5" width="1" height="1" fill="#000000" />
-    <rect x="0" y="6" width="3" height="1" fill="#000000" />
-    <rect x="5" y="6" width="3" height="1" fill="#000000" />
+  el.innerHTML = `<svg viewBox="0 0 5 7" width="18" height="25" shape-rendering="crispEdges" aria-hidden="true">
+    <rect x="2" y="0" width="1" height="1" fill="#000000" />
+    <rect x="1" y="1" width="1" height="1" fill="#000000" />
+    <rect x="2" y="1" width="1" height="1" fill="#FFFFFF" />
+    <rect x="3" y="1" width="1" height="1" fill="#000000" />
+    <rect x="0" y="2" width="1" height="4" fill="#000000" />
+    <rect x="4" y="2" width="1" height="4" fill="#000000" />
+    <rect x="1" y="2" width="1" height="1" fill="#DCDCDC" />
+    <rect x="2" y="2" width="1" height="1" fill="#FFFFFF" />
+    <rect x="3" y="2" width="1" height="1" fill="#E5E5E5" />
+    <rect x="1" y="3" width="1" height="1" fill="#E5E5E5" />
+    <rect x="2" y="3" width="1" height="1" fill="#FFFFFF" />
+    <rect x="3" y="3" width="1" height="1" fill="#DCDCDC" />
+    <rect x="1" y="4" width="1" height="1" fill="#D4D4D4" />
+    <rect x="2" y="4" width="1" height="1" fill="#F5F5F5" />
+    <rect x="3" y="4" width="1" height="1" fill="#C8C8C8" />
+    <rect x="1" y="5" width="1" height="1" fill="#C0C0C0" />
+    <rect x="2" y="5" width="1" height="1" fill="#E0E0E0" />
+    <rect x="3" y="5" width="1" height="1" fill="#B0B0B0" />
+    <rect x="1" y="6" width="3" height="1" fill="#000000" />
   </svg>`;
   return el;
 }

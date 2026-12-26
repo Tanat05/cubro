@@ -124,18 +124,67 @@ varying vec2 v_localBlock;
 
 ${SAMPLE_MIP_ATLAS_GLSL}
 
-vec3 minecraftMapColor(float blockId, vec2 cellIdx, vec2 gridParity) {
-  float checker = mod(cellIdx.x + cellIdx.y + gridParity.x + gridParity.y, 2.0);
-  if (blockId < 0.5) return vec3(0.498, 0.698, 0.220) * (checker > 0.5 ? 1.0 : 0.96); // grass #7fb238
-  if (blockId < 1.5) return vec3(0.000, 0.486, 0.000) * (checker > 0.5 ? 1.0 : 0.93); // oak_leaves #007c00
-  if (blockId < 2.5) return vec3(0.251, 0.251, 1.000) * (checker > 0.5 ? 1.0 : 0.94); // water #4040ff
-  if (blockId < 3.5) return vec3(0.969, 0.914, 0.639) * (checker > 0.5 ? 1.0 : 0.97); // sand #f7e9a3
-  if (blockId < 4.5) return vec3(1.000, 1.000, 1.000) * (checker > 0.5 ? 1.0 : 0.96); // snow #ffffff
-  if (blockId < 5.5) return vec3(0.592, 0.427, 0.302) * (checker > 0.5 ? 1.0 : 0.95); // dirt_path #976d4d
-  if (blockId < 6.5) return vec3(0.439, 0.439, 0.439) * (checker > 0.5 ? 1.0 : 0.95); // stone #707070
-  if (blockId < 7.5) return vec3(0.392, 0.392, 0.392) * (checker > 0.5 ? 1.0 : 0.95); // cobblestone #646464
-  if (blockId < 10.5) return vec3(0.298, 0.298, 0.298) * (checker > 0.5 ? 1.0 : 0.94); // gray_concrete #4c4c4c
-  return vec3(0.180, 0.190, 0.220) * (checker > 0.5 ? 1.0 : 0.94); // black_concrete asphalt road
+float mapCellHash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+bool isLandAtOffset(vec2 cellIdx, vec2 offset) {
+  vec2 uv = (clamp(cellIdx + offset, vec2(0.0), u_gridSize - vec2(1.0)) + 0.5) / u_gridSize;
+  float id = floor(texture2D(u_gridTex, uv).r * 255.0 + 0.5);
+  return abs(id - 2.0) >= 0.5;
+}
+
+vec3 minecraftMapColor(float blockId, vec2 cellIdx, vec2 gridOrigin) {
+  vec2 worldCell = cellIdx + gridOrigin;
+  float checker = mod(worldCell.x + worldCell.y, 2.0);
+
+  // Authentic Minecraft filled_map water depth with checkerboard dithering near shores
+  if (abs(blockId - 2.0) < 0.5) {
+    bool near1 = isLandAtOffset(cellIdx, vec2(1.0, 0.0)) || isLandAtOffset(cellIdx, vec2(-1.0, 0.0)) ||
+                 isLandAtOffset(cellIdx, vec2(0.0, 1.0)) || isLandAtOffset(cellIdx, vec2(0.0, -1.0));
+    bool near2 = isLandAtOffset(cellIdx, vec2(2.0, 0.0)) || isLandAtOffset(cellIdx, vec2(-2.0, 0.0)) ||
+                 isLandAtOffset(cellIdx, vec2(0.0, 2.0)) || isLandAtOffset(cellIdx, vec2(0.0, -2.0)) ||
+                 isLandAtOffset(cellIdx, vec2(1.0, 1.0)) || isLandAtOffset(cellIdx, vec2(-1.0, 1.0)) ||
+                 isLandAtOffset(cellIdx, vec2(1.0, -1.0)) || isLandAtOffset(cellIdx, vec2(-1.0, -1.0));
+    bool near3 = isLandAtOffset(cellIdx, vec2(3.0, 0.0)) || isLandAtOffset(cellIdx, vec2(-3.0, 0.0)) ||
+                 isLandAtOffset(cellIdx, vec2(0.0, 3.0)) || isLandAtOffset(cellIdx, vec2(0.0, -3.0));
+
+    vec3 shallow = vec3(0.251, 0.251, 1.000); // #4040FF
+    vec3 mid = vec3(0.216, 0.216, 0.863);     // #3737DC
+    vec3 deep = vec3(0.176, 0.176, 0.710);    // #2D2DB5
+
+    if (near1) return shallow;
+    if (near2) return checker > 0.5 ? shallow : mid;
+    if (near3) return checker > 0.5 ? mid : deep;
+    return deep;
+  }
+
+  // Base Minecraft map palette colors
+  vec3 base;
+  if (blockId < 0.5) base = vec3(0.498, 0.698, 0.220);      // grass #7fb238
+  else if (blockId < 1.5) base = vec3(0.000, 0.486, 0.000); // oak_leaves #007c00
+  else if (blockId < 3.5) base = vec3(0.969, 0.914, 0.639); // sand #f7e9a3
+  else if (blockId < 4.5) base = vec3(1.000, 1.000, 1.000); // snow #ffffff
+  else if (blockId < 5.5) base = vec3(0.592, 0.427, 0.302); // dirt_path #976d4d
+  else if (blockId < 6.5) base = vec3(0.439, 0.439, 0.439); // stone #707070
+  else if (blockId < 7.5) base = vec3(0.392, 0.392, 0.392); // cobblestone #646464
+  else if (blockId < 10.5) base = vec3(0.298, 0.298, 0.298); // gray_concrete #4c4c4c
+  else base = vec3(0.180, 0.190, 0.220);                    // black_concrete asphalt road
+
+  // Authentic Minecraft 3-level map relief shading (180/255, 220/255, 255/255)
+  float nFine = mapCellHash(worldCell);
+  float nCoarse = mapCellHash(floor(worldCell * 0.25));
+  float nHeight = nCoarse * 0.65 + nFine * 0.35;
+  float nNorth = mapCellHash(floor((worldCell - vec2(0.0, 1.0)) * 0.25)) * 0.65 + mapCellHash(worldCell - vec2(0.0, 1.0)) * 0.35;
+  float slope = nHeight - nNorth;
+
+  float shade = 0.863; // 220/255 midtone
+  if (slope > 0.14 || nFine > 0.78) {
+    shade = 1.000;     // 255/255 bright face
+  } else if (slope < -0.14 || nFine < 0.20) {
+    shade = 0.706;     // 180/255 shadow face
+  }
+  return base * shade;
 }
 
 void main() {
@@ -1303,8 +1352,8 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         gl.uniform1f(gUMipLevelLoc, mipLevel);
         gl.uniform2f(
           gUGridParityLoc,
-          Math.floor(gridMinBx / gridCellStep) & 1,
-          Math.floor(gridMinBy / gridCellStep) & 1,
+          ((Math.floor(gridMinBx / gridCellStep) % 4096) + 4096) % 4096,
+          ((Math.floor(gridMinBy / gridCellStep) % 4096) + 4096) % 4096,
         );
         gl.uniform1i(gUGridTexLoc, 0);
         gl.uniform1i(gUAtlasTexLoc, 1);
