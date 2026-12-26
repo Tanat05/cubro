@@ -23,31 +23,6 @@ const WORLD_BLOCKS = 33554432;
 const MAX_GRID_DIM = 512;
 const TILE_PX = 16;
 
-interface BlockPaletteEntry {
-  id: number;
-  key: BlockKey;
-  rgb: readonly [number, number, number];
-  hex: string;
-}
-
-/**
- * Maximally separated RGB colors prevent canvas anti-aliasing from
- * misclassifying block IDs along diagonal or curved polygon edges.
- */
-const BLOCK_PALETTE: readonly BlockPaletteEntry[] = [
-  { id: 0, key: 'grass_block_top', rgb: [0, 255, 0], hex: '#00ff00' },
-  { id: 1, key: 'oak_leaves', rgb: [0, 100, 0], hex: '#006400' },
-  { id: 2, key: 'water_still', rgb: [0, 0, 255], hex: '#0000ff' },
-  { id: 3, key: 'sand', rgb: [255, 255, 0], hex: '#ffff00' },
-  { id: 4, key: 'snow', rgb: [255, 255, 255], hex: '#ffffff' },
-  { id: 5, key: 'dirt_path_top', rgb: [255, 128, 0], hex: '#ff8000' },
-  { id: 6, key: 'stone', rgb: [128, 128, 128], hex: '#808080' },
-  { id: 7, key: 'cobblestone', rgb: [64, 64, 64], hex: '#404040' },
-  { id: 8, key: 'gray_concrete', rgb: [255, 0, 255], hex: '#ff00ff' },
-];
-
-const BLOCK_COUNT = BLOCK_PALETTE.length;
-
 const ID_GRASS = 0;
 const ID_OAK_LEAVES = 1;
 const ID_WATER = 2;
@@ -58,21 +33,69 @@ const ID_STONE = 6;
 const ID_COBBLESTONE = 7;
 const ID_GRAY_CONCRETE = 8;
 
-const VERTEX_SHADER_SRC = `
+const ATLAS_GRASS_SIDE = 9;
+const ATLAS_DIRT_PATH_SIDE = 10;
+
+const ATLAS_KEYS: readonly BlockKey[] = [
+  'grass_block_top', // 0
+  'oak_leaves', // 1
+  'water_still', // 2
+  'sand', // 3
+  'snow', // 4
+  'dirt_path_top', // 5
+  'stone', // 6
+  'cobblestone', // 7
+  'gray_concrete', // 8
+  'grass_block_side', // 9
+  'dirt_path_side', // 10
+];
+
+const ATLAS_COUNT = ATLAS_KEYS.length;
+
+/** Fallback solid colors if an individual texture PNG fails to load. */
+const ATLAS_FALLBACK_RGB: readonly (readonly [number, number, number])[] = [
+  [120, 176, 62], // grass_block_top
+  [59, 110, 36], // oak_leaves
+  [47, 99, 224], // water_still
+  [219, 211, 160], // sand
+  [242, 247, 249], // snow
+  [163, 137, 78], // dirt_path_top
+  [158, 161, 158], // stone
+  [145, 148, 150], // cobblestone
+  [110, 113, 117], // gray_concrete
+  [134, 96, 67], // grass_block_side
+  [134, 96, 67], // dirt_path_side
+];
+
+/** Side texture index in ATLAS_KEYS for vertical shoreline walls. */
+const SIDE_TILE_FOR_BLOCK: readonly number[] = [
+  ATLAS_GRASS_SIDE, // 0: grass_block_top → grass_block_side
+  ID_OAK_LEAVES, // 1: oak_leaves
+  ID_WATER, // 2: water_still (unused)
+  ID_SAND, // 3: sand
+  ID_SNOW, // 4: snow
+  ATLAS_DIRT_PATH_SIDE, // 5: dirt_path_top → dirt_path_side
+  ID_STONE, // 6: stone
+  ID_COBBLESTONE, // 7: cobblestone
+  ID_GRAY_CONCRETE, // 8: gray_concrete
+];
+
+const GROUND_VERT_SRC = `
 attribute vec2 a_uv;
 uniform mat4 u_matrix;
 uniform vec2 u_span;
 uniform vec2 u_gridBlocks;
+uniform float u_zOffset;
 varying vec2 v_localBlock;
 
 void main() {
   vec2 pos = a_uv * u_span;
-  gl_Position = u_matrix * vec4(pos, 0.0, 1.0);
+  gl_Position = u_matrix * vec4(pos, u_zOffset, 1.0);
   v_localBlock = a_uv * u_gridBlocks;
 }
 `;
 
-const FRAGMENT_SHADER_SRC = `
+const GROUND_FRAG_SRC = `
 precision highp float;
 uniform sampler2D u_gridTex;
 uniform sampler2D u_atlasTex;
@@ -80,6 +103,7 @@ uniform vec2 u_gridSize;
 uniform float u_cellStep;
 uniform float u_blockCount;
 uniform float u_opacity;
+uniform float u_passMode; // 0.0 = land only, 1.0 = water only
 varying vec2 v_localBlock;
 
 void main() {
@@ -88,16 +112,66 @@ void main() {
   vec2 gridUV = (clampedIdx + 0.5) / u_gridSize;
   float blockId = floor(texture2D(u_gridTex, gridUV).r * 255.0 + 0.5);
 
+  bool isWater = abs(blockId - 2.0) < 0.5;
+  if (u_passMode < 0.5 && isWater) discard;
+  if (u_passMode >= 0.5 && !isWater) discard;
+
   // World-locked 1m × 1m UV — never locked to screen pixels
   vec2 blockUV = fract(v_localBlock);
   vec2 tileUV = clamp(blockUV, vec2(0.01), vec2(0.99));
   vec2 atlasUV = vec2((blockId + tileUV.x) / u_blockCount, tileUV.y);
   vec4 texColor = texture2D(u_atlasTex, atlasUV);
 
+  // Subtle depth darkening for recessed water
+  vec3 rgb = isWater ? texColor.rgb * 0.96 : texColor.rgb;
+
   // Premultiplied alpha to match MapLibre's default blend mode
-  gl_FragColor = vec4(texColor.rgb * u_opacity, u_opacity);
+  gl_FragColor = vec4(rgb * u_opacity, u_opacity);
 }
 `;
+
+const WALL_VERT_SRC = `
+attribute vec3 a_pos;
+attribute vec2 a_uv;
+attribute float a_tile;
+attribute float a_shade;
+uniform mat4 u_matrix;
+varying vec2 v_uv;
+varying float v_tile;
+varying float v_shade;
+
+void main() {
+  gl_Position = u_matrix * vec4(a_pos, 1.0);
+  v_uv = a_uv;
+  v_tile = a_tile;
+  v_shade = a_shade;
+}
+`;
+
+const WALL_FRAG_SRC = `
+precision highp float;
+uniform sampler2D u_atlasTex;
+uniform float u_blockCount;
+uniform float u_cellStep;
+uniform float u_opacity;
+varying vec2 v_uv;
+varying float v_tile;
+varying float v_shade;
+
+void main() {
+  float tileU = u_cellStep <= 1.01
+    ? clamp(v_uv.x, 0.01, 0.99)
+    : clamp(fract(v_uv.x * u_cellStep), 0.01, 0.99);
+  float tileV = clamp(v_uv.y, 0.01, 0.99);
+  vec2 atlasUV = vec2((v_tile + tileU) / u_blockCount, tileV);
+  vec4 texColor = texture2D(u_atlasTex, atlasUV);
+  vec3 rgb = texColor.rgb * v_shade;
+  gl_FragColor = vec4(rgb * u_opacity, u_opacity);
+}
+`;
+
+const WALL_FLOATS_PER_VERTEX = 7; // x, y, z, u, v, tile, shade
+const WALL_STRIDE = WALL_FLOATS_PER_VERTEX * 4;
 
 function compileShader(
   gl: WebGLRenderingContext | WebGL2RenderingContext,
@@ -115,29 +189,42 @@ function compileShader(
   return shader;
 }
 
+function linkProgram(
+  gl: WebGLRenderingContext | WebGL2RenderingContext,
+  vertSrc: string,
+  fragSrc: string,
+): WebGLProgram | null {
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+  if (!vs || !fs) {
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    return null;
+  }
+  const prog = gl.createProgram();
+  if (!prog) {
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return null;
+  }
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    gl.deleteProgram(prog);
+    return null;
+  }
+  return prog;
+}
+
 function lngLatToBlock(lng: number, lat: number): [number, number] {
   const clampedLat = Math.max(-85, Math.min(85, lat));
   const x = (lng + 180) / 360;
   const latRad = (clampedLat * Math.PI) / 180;
   const y = 0.5 - Math.log(Math.tan(Math.PI / 4 + latRad / 2)) / (2 * Math.PI);
   return [x * WORLD_BLOCKS, y * WORLD_BLOCKS];
-}
-
-function nearestBlockId(r: number, g: number, b: number): number {
-  let bestId = ID_GRASS;
-  let bestDist = Infinity;
-  for (let i = 0; i < BLOCK_COUNT; i++) {
-    const [pr, pg, pb] = BLOCK_PALETTE[i].rgb;
-    const dr = r - pr;
-    const dg = g - pg;
-    const db = b - pb;
-    const dist = dr * dr + dg * dg + db * db;
-    if (dist < bestDist) {
-      bestDist = dist;
-      bestId = i;
-    }
-  }
-  return bestId;
 }
 
 function pickCellStep(zoom: number): number {
@@ -217,6 +304,72 @@ function strokeLineCoords(
   ctx.stroke();
 }
 
+function pushWallQuad(
+  out: number[],
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  zTop: number,
+  zBot: number,
+  tile: number,
+  shade: number,
+): void {
+  // Triangle 1: top-left, bottom-left, top-right
+  out.push(x0, y0, zTop, 0, 0, tile, shade);
+  out.push(x0, y0, zBot, 0, 1, tile, shade);
+  out.push(x1, y1, zTop, 1, 0, tile, shade);
+  // Triangle 2: top-right, bottom-left, bottom-right
+  out.push(x1, y1, zTop, 1, 0, tile, shade);
+  out.push(x0, y0, zBot, 0, 1, tile, shade);
+  out.push(x1, y1, zBot, 1, 1, tile, shade);
+}
+
+function buildShorelineWallVertices(
+  gridIds: Uint8Array,
+  w: number,
+  h: number,
+  cellStep: number,
+): Float32Array {
+  const stepM = cellStep / WORLD_BLOCKS;
+  const zTop = 0;
+  const zBot = -1 / WORLD_BLOCKS;
+  const out: number[] = [];
+
+  for (let cy = 0; cy < h; cy++) {
+    const rowOff = cy * w;
+    for (let cx = 0; cx < w; cx++) {
+      const id = gridIds[rowOff + cx];
+      if (id === ID_WATER) continue;
+
+      const tile = SIDE_TILE_FOR_BLOCK[id] ?? ATLAS_GRASS_SIDE;
+      const x0 = cx * stepM;
+      const x1 = (cx + 1) * stepM;
+      const y0 = cy * stepM;
+      const y1 = (cy + 1) * stepM;
+
+      // North face (neighbor cy - 1 is water)
+      if (cy > 0 && gridIds[rowOff - w + cx] === ID_WATER) {
+        pushWallQuad(out, x0, y0, x1, y0, zTop, zBot, tile, 0.86);
+      }
+      // South face (neighbor cy + 1 is water)
+      if (cy + 1 < h && gridIds[rowOff + w + cx] === ID_WATER) {
+        pushWallQuad(out, x0, y1, x1, y1, zTop, zBot, tile, 0.86);
+      }
+      // West face (neighbor cx - 1 is water)
+      if (cx > 0 && gridIds[rowOff + cx - 1] === ID_WATER) {
+        pushWallQuad(out, x0, y0, x0, y1, zTop, zBot, tile, 0.74);
+      }
+      // East face (neighbor cx + 1 is water)
+      if (cx + 1 < w && gridIds[rowOff + cx + 1] === ID_WATER) {
+        pushWallQuad(out, x1, y0, x1, y1, zTop, zBot, tile, 0.74);
+      }
+    }
+  }
+
+  return new Float32Array(out);
+}
+
 export interface VoxelGroundController {
   layer: CustomLayerInterface;
   updateAtlas: (customPack: LoadedTexturePack | null) => Promise<void>;
@@ -226,21 +379,37 @@ export interface VoxelGroundController {
 
 export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController {
   let glRef: WebGLRenderingContext | WebGL2RenderingContext | null = null;
-  let program: WebGLProgram | null = null;
+  let groundProgram: WebGLProgram | null = null;
+  let wallProgram: WebGLProgram | null = null;
   let quadBuffer: WebGLBuffer | null = null;
+  let wallBuffer: WebGLBuffer | null = null;
   let atlasTex: WebGLTexture | null = null;
   let gridTex: WebGLTexture | null = null;
 
-  let aUvLoc = -1;
-  let uMatrixLoc: WebGLUniformLocation | null = null;
-  let uSpanLoc: WebGLUniformLocation | null = null;
-  let uGridBlocksLoc: WebGLUniformLocation | null = null;
-  let uGridTexLoc: WebGLUniformLocation | null = null;
-  let uAtlasTexLoc: WebGLUniformLocation | null = null;
-  let uGridSizeLoc: WebGLUniformLocation | null = null;
-  let uCellStepLoc: WebGLUniformLocation | null = null;
-  let uBlockCountLoc: WebGLUniformLocation | null = null;
-  let uOpacityLoc: WebGLUniformLocation | null = null;
+  // Ground shader locations
+  let gAUvLoc = -1;
+  let gUMatrixLoc: WebGLUniformLocation | null = null;
+  let gUSpanLoc: WebGLUniformLocation | null = null;
+  let gUGridBlocksLoc: WebGLUniformLocation | null = null;
+  let gUZOffsetLoc: WebGLUniformLocation | null = null;
+  let gUGridTexLoc: WebGLUniformLocation | null = null;
+  let gUAtlasTexLoc: WebGLUniformLocation | null = null;
+  let gUGridSizeLoc: WebGLUniformLocation | null = null;
+  let gUCellStepLoc: WebGLUniformLocation | null = null;
+  let gUBlockCountLoc: WebGLUniformLocation | null = null;
+  let gUOpacityLoc: WebGLUniformLocation | null = null;
+  let gUPassModeLoc: WebGLUniformLocation | null = null;
+
+  // Wall shader locations
+  let wAPosLoc = -1;
+  let wAUvLoc = -1;
+  let wATileLoc = -1;
+  let wAShadeLoc = -1;
+  let wUMatrixLoc: WebGLUniformLocation | null = null;
+  let wUAtlasTexLoc: WebGLUniformLocation | null = null;
+  let wUBlockCountLoc: WebGLUniformLocation | null = null;
+  let wUCellStepLoc: WebGLUniformLocation | null = null;
+  let wUOpacityLoc: WebGLUniformLocation | null = null;
 
   let atlasReady = false;
   let pendingAtlasData: Uint8Array | null = null;
@@ -251,7 +420,14 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   let gridW = 0;
   let gridH = 0;
   let gridCellStep = 1;
-  let pendingGridData: { data: Uint8Array; w: number; h: number } | null = null;
+  let wallVertexCount = 0;
+
+  let pendingGridData: {
+    data: Uint8Array;
+    w: number;
+    h: number;
+    wallVerts: Float32Array;
+  } | null = null;
 
   let rebuildTimer: number | null = null;
   let destroyed = false;
@@ -271,7 +447,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       gl.TEXTURE_2D,
       0,
       gl.RGBA,
-      BLOCK_COUNT * TILE_PX,
+      ATLAS_COUNT * TILE_PX,
       TILE_PX,
       0,
       gl.RGBA,
@@ -285,43 +461,53 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     atlasReady = true;
   };
 
-  const uploadGrid = (
+  const uploadGridAndWalls = (
     gl: WebGLRenderingContext | WebGL2RenderingContext,
     data: Uint8Array,
     w: number,
     h: number,
+    wallVerts: Float32Array,
   ) => {
     if (!gridTex) {
       gridTex = gl.createTexture();
     }
-    if (!gridTex) return;
-    gl.bindTexture(gl.TEXTURE_2D, gridTex);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (gridTex) {
+      gl.bindTexture(gl.TEXTURE_2D, gridTex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+
+    if (!wallBuffer) {
+      wallBuffer = gl.createBuffer();
+    }
+    if (wallBuffer) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, wallBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, wallVerts, gl.DYNAMIC_DRAW);
+      wallVertexCount = wallVerts.length / WALL_FLOATS_PER_VERTEX;
+    } else {
+      wallVertexCount = 0;
+    }
   };
 
   const updateAtlas = async (customPack: LoadedTexturePack | null): Promise<void> => {
-    const atlasWidth = BLOCK_COUNT * TILE_PX;
+    const atlasWidth = ATLAS_COUNT * TILE_PX;
     const buffer = new Uint8Array(atlasWidth * TILE_PX * 4);
 
     await Promise.all(
-      BLOCK_PALETTE.map(async (entry) => {
+      ATLAS_KEYS.map(async (key, tileIdx) => {
         let imgData: ImageData | null = null;
-        const primaryUrl = customPack?.textures[entry.key] ?? getDefaultBlockTextureUrl(entry.key);
+        const primaryUrl = customPack?.textures[key] ?? getDefaultBlockTextureUrl(key);
         try {
           imgData = await loadBlockImageData(primaryUrl, TILE_PX);
         } catch {
-          if (customPack?.textures[entry.key]) {
+          if (customPack?.textures[key]) {
             try {
-              imgData = await loadBlockImageData(
-                getDefaultBlockTextureUrl(entry.key),
-                TILE_PX,
-              );
+              imgData = await loadBlockImageData(getDefaultBlockTextureUrl(key), TILE_PX);
             } catch {
               imgData = null;
             }
@@ -329,11 +515,10 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         }
 
         if (!imgData) {
-          // Solid fallback fill if texture failed to load
-          const [r, g, b] = entry.rgb;
+          const [r, g, b] = ATLAS_FALLBACK_RGB[tileIdx] ?? [120, 176, 62];
           for (let y = 0; y < TILE_PX; y++) {
             for (let x = 0; x < TILE_PX; x++) {
-              const dst = (y * atlasWidth + (entry.id * TILE_PX + x)) * 4;
+              const dst = (y * atlasWidth + (tileIdx * TILE_PX + x)) * 4;
               buffer[dst] = r;
               buffer[dst + 1] = g;
               buffer[dst + 2] = b;
@@ -347,7 +532,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         for (let y = 0; y < TILE_PX; y++) {
           for (let x = 0; x < TILE_PX; x++) {
             const sIdx = (y * TILE_PX + x) * 4;
-            const dIdx = (y * atlasWidth + (entry.id * TILE_PX + x)) * 4;
+            const dIdx = (y * atlasWidth + (tileIdx * TILE_PX + x)) * 4;
             buffer[dIdx] = src[sIdx];
             buffer[dIdx + 1] = src[sIdx + 1];
             buffer[dIdx + 2] = src[sIdx + 2];
@@ -433,14 +618,29 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     }
 
     offscreenCtx.imageSmoothingEnabled = false;
-    offscreenCtx.fillStyle = BLOCK_PALETTE[ID_GRASS].hex;
-    offscreenCtx.fillRect(0, 0, w, h);
+    const gridIds = new Uint8Array(w * h);
+    gridIds.fill(ID_GRASS);
+
+    // Per-block alpha mask stamping: zero RGB anti-aliasing bleed between block types
+    const stampMask = (blockId: number, drawFn: (ctx: CanvasRenderingContext2D) => void) => {
+      offscreenCtx.clearRect(0, 0, w, h);
+      offscreenCtx.fillStyle = '#ffffff';
+      offscreenCtx.strokeStyle = '#ffffff';
+      drawFn(offscreenCtx);
+      const pixels = offscreenCtx.getImageData(0, 0, w, h).data;
+      for (let i = 0; i < w * h; i++) {
+        if (pixels[i * 4 + 3] >= 128) {
+          gridIds[i] = blockId;
+        }
+      }
+    };
 
     const activeLayers = GROUND_QUERY_LAYER_IDS.filter((id) => Boolean(map.getLayer(id)));
     if (activeLayers.length > 0) {
       const features = map.queryRenderedFeatures({ layers: activeLayers });
 
-      const byLayer = new Map<string, typeof features>();
+      type QueriedFeature = (typeof features)[number];
+      const byLayer = new Map<string, QueriedFeature[]>();
       for (const id of GROUND_QUERY_LAYER_IDS) {
         byLayer.set(id, []);
       }
@@ -449,69 +649,108 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         if (list) list.push(f);
       }
 
-      const drawPolygonFeatureList = (
-        layerId: string,
-        pickId: (props: Record<string, unknown>) => number,
-      ) => {
-        const list = byLayer.get(layerId);
-        if (!list || list.length === 0) return;
+      const drawPolygonGroup = (ctx: CanvasRenderingContext2D, list: QueriedFeature[]) => {
         for (const f of list) {
           const geom = f.geometry;
           if (!geom) continue;
-          const blockId = pickId((f.properties ?? {}) as Record<string, unknown>);
-          offscreenCtx.fillStyle = BLOCK_PALETTE[blockId].hex;
           if (geom.type === 'Polygon') {
-            drawPolygonCoords(offscreenCtx, geom.coordinates as number[][][], minBx, minBy, cellStep);
+            drawPolygonCoords(ctx, geom.coordinates as number[][][], minBx, minBy, cellStep);
           } else if (geom.type === 'MultiPolygon') {
             const polys = geom.coordinates as number[][][][];
             for (let p = 0; p < polys.length; p++) {
-              drawPolygonCoords(offscreenCtx, polys[p], minBx, minBy, cellStep);
+              drawPolygonCoords(ctx, polys[p], minBx, minBy, cellStep);
             }
           }
         }
       };
 
+      const stampSplitByClass = (
+        layerId: string,
+        pickId: (cls: string) => number,
+        order: readonly number[],
+      ) => {
+        const list = byLayer.get(layerId);
+        if (!list || list.length === 0) return;
+        const grouped = new Map<number, QueriedFeature[]>();
+        for (const f of list) {
+          const props = (f.properties ?? {}) as Record<string, unknown>;
+          const cls = typeof props.class === 'string' ? props.class : '';
+          const blockId = pickId(cls);
+          let bucket = grouped.get(blockId);
+          if (!bucket) {
+            bucket = [];
+            grouped.set(blockId, bucket);
+          }
+          bucket.push(f);
+        }
+        for (const blockId of order) {
+          const bucket = grouped.get(blockId);
+          if (bucket && bucket.length > 0) {
+            stampMask(blockId, (ctx) => drawPolygonGroup(ctx, bucket));
+          }
+        }
+      };
+
       // Priority order (bottom → top): urban → farmland → park → landcover → water → waterway
-      drawPolygonFeatureList('cubro-ground-urban-color', (p) =>
-        urbanBlockId(typeof p.class === 'string' ? p.class : ''),
+      stampSplitByClass(
+        'cubro-ground-urban-color',
+        urbanBlockId,
+        [ID_STONE, ID_COBBLESTONE, ID_GRAY_CONCRETE],
       );
-      drawPolygonFeatureList('cubro-ground-farmland-color', () => ID_DIRT_PATH);
-      drawPolygonFeatureList('cubro-ground-park-color', () => ID_GRASS);
-      drawPolygonFeatureList('cubro-ground-landcover-color', (p) =>
-        landcoverBlockId(typeof p.class === 'string' ? p.class : ''),
+
+      const farmlands = byLayer.get('cubro-ground-farmland-color');
+      if (farmlands && farmlands.length > 0) {
+        stampMask(ID_DIRT_PATH, (ctx) => drawPolygonGroup(ctx, farmlands));
+      }
+
+      const parks = byLayer.get('cubro-ground-park-color');
+      if (parks && parks.length > 0) {
+        stampMask(ID_GRASS, (ctx) => drawPolygonGroup(ctx, parks));
+      }
+
+      stampSplitByClass(
+        'cubro-ground-landcover-color',
+        landcoverBlockId,
+        [ID_GRASS, ID_OAK_LEAVES, ID_SAND, ID_SNOW, ID_DIRT_PATH, ID_COBBLESTONE],
       );
-      drawPolygonFeatureList('cubro-ground-water-color', () => ID_WATER);
+
+      const waters = byLayer.get('cubro-ground-water-color');
+      if (waters && waters.length > 0) {
+        stampMask(ID_WATER, (ctx) => drawPolygonGroup(ctx, waters));
+      }
 
       const waterways = byLayer.get('cubro-ground-waterway-line');
       if (waterways && waterways.length > 0) {
-        offscreenCtx.strokeStyle = BLOCK_PALETTE[ID_WATER].hex;
-        offscreenCtx.lineWidth = Math.max(1, Math.round(3 / cellStep));
-        offscreenCtx.lineJoin = 'miter';
-        offscreenCtx.lineCap = 'square';
-        for (const f of waterways) {
-          const geom = f.geometry;
-          if (!geom) continue;
-          if (geom.type === 'LineString') {
-            strokeLineCoords(offscreenCtx, geom.coordinates as number[][], minBx, minBy, cellStep);
-          } else if (geom.type === 'MultiLineString') {
-            const lines = geom.coordinates as number[][][];
-            for (let l = 0; l < lines.length; l++) {
-              strokeLineCoords(offscreenCtx, lines[l], minBx, minBy, cellStep);
+        stampMask(ID_WATER, (ctx) => {
+          ctx.lineWidth = Math.max(1, Math.round(3 / cellStep));
+          ctx.lineJoin = 'miter';
+          ctx.lineCap = 'square';
+          for (const f of waterways) {
+            const geom = f.geometry;
+            if (!geom) continue;
+            if (geom.type === 'LineString') {
+              strokeLineCoords(ctx, geom.coordinates as number[][], minBx, minBy, cellStep);
+            } else if (geom.type === 'MultiLineString') {
+              const lines = geom.coordinates as number[][][];
+              for (let l = 0; l < lines.length; l++) {
+                strokeLineCoords(ctx, lines[l], minBx, minBy, cellStep);
+              }
             }
           }
-        }
+        });
       }
     }
 
-    const pixels = offscreenCtx.getImageData(0, 0, w, h).data;
     const gridData = new Uint8Array(w * h * 4);
     for (let i = 0; i < w * h; i++) {
       const pIdx = i * 4;
-      gridData[pIdx] = nearestBlockId(pixels[pIdx], pixels[pIdx + 1], pixels[pIdx + 2]);
+      gridData[pIdx] = gridIds[i];
       gridData[pIdx + 1] = 0;
       gridData[pIdx + 2] = 0;
       gridData[pIdx + 3] = 255;
     }
+
+    const wallVerts = buildShorelineWallVertices(gridIds, w, h, cellStep);
 
     gridMinBx = minBx;
     gridMinBy = minBy;
@@ -519,7 +758,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     gridH = h;
     gridCellStep = cellStep;
     gridActive = true;
-    pendingGridData = { data: gridData, w, h };
+    pendingGridData = { data: gridData, w, h, wallVerts };
     map.triggerRepaint();
   };
 
@@ -550,39 +789,39 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   const layer: CustomLayerInterface = {
     id: VOXEL_GROUND_LAYER_ID,
     type: 'custom',
-    renderingMode: '2d',
+    renderingMode: '3d',
 
     onAdd(_map, gl) {
       glRef = gl;
 
-      const vs = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
-      const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
-      if (!vs || !fs) return;
-
-      const prog = gl.createProgram();
-      if (!prog) return;
-      gl.attachShader(prog, vs);
-      gl.attachShader(prog, fs);
-      gl.linkProgram(prog);
-      gl.deleteShader(vs);
-      gl.deleteShader(fs);
-
-      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-        gl.deleteProgram(prog);
-        return;
+      groundProgram = linkProgram(gl, GROUND_VERT_SRC, GROUND_FRAG_SRC);
+      if (groundProgram) {
+        gAUvLoc = gl.getAttribLocation(groundProgram, 'a_uv');
+        gUMatrixLoc = gl.getUniformLocation(groundProgram, 'u_matrix');
+        gUSpanLoc = gl.getUniformLocation(groundProgram, 'u_span');
+        gUGridBlocksLoc = gl.getUniformLocation(groundProgram, 'u_gridBlocks');
+        gUZOffsetLoc = gl.getUniformLocation(groundProgram, 'u_zOffset');
+        gUGridTexLoc = gl.getUniformLocation(groundProgram, 'u_gridTex');
+        gUAtlasTexLoc = gl.getUniformLocation(groundProgram, 'u_atlasTex');
+        gUGridSizeLoc = gl.getUniformLocation(groundProgram, 'u_gridSize');
+        gUCellStepLoc = gl.getUniformLocation(groundProgram, 'u_cellStep');
+        gUBlockCountLoc = gl.getUniformLocation(groundProgram, 'u_blockCount');
+        gUOpacityLoc = gl.getUniformLocation(groundProgram, 'u_opacity');
+        gUPassModeLoc = gl.getUniformLocation(groundProgram, 'u_passMode');
       }
 
-      program = prog;
-      aUvLoc = gl.getAttribLocation(prog, 'a_uv');
-      uMatrixLoc = gl.getUniformLocation(prog, 'u_matrix');
-      uSpanLoc = gl.getUniformLocation(prog, 'u_span');
-      uGridBlocksLoc = gl.getUniformLocation(prog, 'u_gridBlocks');
-      uGridTexLoc = gl.getUniformLocation(prog, 'u_gridTex');
-      uAtlasTexLoc = gl.getUniformLocation(prog, 'u_atlasTex');
-      uGridSizeLoc = gl.getUniformLocation(prog, 'u_gridSize');
-      uCellStepLoc = gl.getUniformLocation(prog, 'u_cellStep');
-      uBlockCountLoc = gl.getUniformLocation(prog, 'u_blockCount');
-      uOpacityLoc = gl.getUniformLocation(prog, 'u_opacity');
+      wallProgram = linkProgram(gl, WALL_VERT_SRC, WALL_FRAG_SRC);
+      if (wallProgram) {
+        wAPosLoc = gl.getAttribLocation(wallProgram, 'a_pos');
+        wAUvLoc = gl.getAttribLocation(wallProgram, 'a_uv');
+        wATileLoc = gl.getAttribLocation(wallProgram, 'a_tile');
+        wAShadeLoc = gl.getAttribLocation(wallProgram, 'a_shade');
+        wUMatrixLoc = gl.getUniformLocation(wallProgram, 'u_matrix');
+        wUAtlasTexLoc = gl.getUniformLocation(wallProgram, 'u_atlasTex');
+        wUBlockCountLoc = gl.getUniformLocation(wallProgram, 'u_blockCount');
+        wUCellStepLoc = gl.getUniformLocation(wallProgram, 'u_cellStep');
+        wUOpacityLoc = gl.getUniformLocation(wallProgram, 'u_opacity');
+      }
 
       quadBuffer = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
@@ -591,6 +830,8 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]),
         gl.STATIC_DRAW,
       );
+
+      wallBuffer = gl.createBuffer();
 
       map.on('move', onMove);
       map.on('moveend', onMoveEnd);
@@ -606,13 +847,21 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       map.off('idle', onIdle);
       map.off('sourcedata', onSourceData);
 
-      if (program) {
-        gl.deleteProgram(program);
-        program = null;
+      if (groundProgram) {
+        gl.deleteProgram(groundProgram);
+        groundProgram = null;
+      }
+      if (wallProgram) {
+        gl.deleteProgram(wallProgram);
+        wallProgram = null;
       }
       if (quadBuffer) {
         gl.deleteBuffer(quadBuffer);
         quadBuffer = null;
+      }
+      if (wallBuffer) {
+        gl.deleteBuffer(wallBuffer);
+        wallBuffer = null;
       }
       if (atlasTex) {
         gl.deleteTexture(atlasTex);
@@ -622,19 +871,26 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         gl.deleteTexture(gridTex);
         gridTex = null;
       }
+      wallVertexCount = 0;
       atlasReady = false;
       glRef = null;
     },
 
     render(gl, options: CustomRenderMethodInput) {
-      if (!program || !quadBuffer) return;
+      if (!groundProgram || !quadBuffer) return;
 
       if (pendingAtlasData) {
         uploadAtlas(gl, pendingAtlasData);
         pendingAtlasData = null;
       }
       if (pendingGridData) {
-        uploadGrid(gl, pendingGridData.data, pendingGridData.w, pendingGridData.h);
+        uploadGridAndWalls(
+          gl,
+          pendingGridData.data,
+          pendingGridData.w,
+          pendingGridData.h,
+          pendingGridData.wallVerts,
+        );
         pendingGridData = null;
       }
 
@@ -661,34 +917,74 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       shifted[14] = mainMatrix[2] * x0 + mainMatrix[6] * y0 + mainMatrix[14];
       shifted[15] = mainMatrix[3] * x0 + mainMatrix[7] * y0 + mainMatrix[15];
 
-      gl.useProgram(program);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(true);
+      gl.disable(gl.CULL_FACE);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      gl.disable(gl.DEPTH_TEST);
-      gl.depthMask(false);
 
-      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
-      gl.enableVertexAttribArray(aUvLoc);
-      gl.vertexAttribPointer(aUvLoc, 2, gl.FLOAT, false, 0, 0);
-
-      gl.uniformMatrix4fv(uMatrixLoc, false, shifted);
-      gl.uniform2f(uSpanLoc, spanX, spanY);
-      gl.uniform2f(uGridBlocksLoc, gridW * gridCellStep, gridH * gridCellStep);
-      gl.uniform2f(uGridSizeLoc, gridW, gridH);
-      gl.uniform1f(uCellStepLoc, gridCellStep);
-      gl.uniform1f(uBlockCountLoc, BLOCK_COUNT);
-      gl.uniform1f(uOpacityLoc, opacity);
-
+      // Shared textures
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, gridTex);
-      gl.uniform1i(uGridTexLoc, 0);
-
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, atlasTex);
-      gl.uniform1i(uAtlasTexLoc, 1);
+
+      // Pass 1: Land top faces (z = 0)
+      gl.useProgram(groundProgram);
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
+      gl.enableVertexAttribArray(gAUvLoc);
+      gl.vertexAttribPointer(gAUvLoc, 2, gl.FLOAT, false, 0, 0);
+
+      gl.uniformMatrix4fv(gUMatrixLoc, false, shifted);
+      gl.uniform2f(gUSpanLoc, spanX, spanY);
+      gl.uniform2f(gUGridBlocksLoc, gridW * gridCellStep, gridH * gridCellStep);
+      gl.uniform1f(gUZOffsetLoc, 0.0);
+      gl.uniform2f(gUGridSizeLoc, gridW, gridH);
+      gl.uniform1f(gUCellStepLoc, gridCellStep);
+      gl.uniform1f(gUBlockCountLoc, ATLAS_COUNT);
+      gl.uniform1f(gUOpacityLoc, opacity);
+      gl.uniform1f(gUPassModeLoc, 0.0);
+      gl.uniform1i(gUGridTexLoc, 0);
+      gl.uniform1i(gUAtlasTexLoc, 1);
 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      gl.disableVertexAttribArray(aUvLoc);
+
+      // Pass 2: Recessed water top faces (z = -1 block)
+      gl.uniform1f(gUZOffsetLoc, -1.0 / WORLD_BLOCKS);
+      gl.uniform1f(gUPassModeLoc, 1.0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.disableVertexAttribArray(gAUvLoc);
+
+      // Pass 3: 1m vertical shoreline cliff walls (grass_block_side, dirt_path_side, etc.)
+      if (wallProgram && wallBuffer && wallVertexCount > 0) {
+        gl.useProgram(wallProgram);
+        gl.bindBuffer(gl.ARRAY_BUFFER, wallBuffer);
+
+        gl.enableVertexAttribArray(wAPosLoc);
+        gl.vertexAttribPointer(wAPosLoc, 3, gl.FLOAT, false, WALL_STRIDE, 0);
+        gl.enableVertexAttribArray(wAUvLoc);
+        gl.vertexAttribPointer(wAUvLoc, 2, gl.FLOAT, false, WALL_STRIDE, 12);
+        gl.enableVertexAttribArray(wATileLoc);
+        gl.vertexAttribPointer(wATileLoc, 1, gl.FLOAT, false, WALL_STRIDE, 20);
+        gl.enableVertexAttribArray(wAShadeLoc);
+        gl.vertexAttribPointer(wAShadeLoc, 1, gl.FLOAT, false, WALL_STRIDE, 24);
+
+        gl.uniformMatrix4fv(wUMatrixLoc, false, shifted);
+        gl.uniform1i(wUAtlasTexLoc, 1);
+        gl.uniform1f(wUBlockCountLoc, ATLAS_COUNT);
+        gl.uniform1f(wUCellStepLoc, gridCellStep);
+        gl.uniform1f(wUOpacityLoc, opacity);
+
+        gl.drawArrays(gl.TRIANGLES, 0, wallVertexCount);
+
+        gl.disableVertexAttribArray(wAPosLoc);
+        gl.disableVertexAttribArray(wAUvLoc);
+        gl.disableVertexAttribArray(wATileLoc);
+        gl.disableVertexAttribArray(wAShadeLoc);
+      }
+
+      gl.depthMask(false);
     },
   };
 
@@ -710,8 +1006,10 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       map.off('idle', onIdle);
       map.off('sourcedata', onSourceData);
       if (glRef) {
-        if (program) glRef.deleteProgram(program);
+        if (groundProgram) glRef.deleteProgram(groundProgram);
+        if (wallProgram) glRef.deleteProgram(wallProgram);
         if (quadBuffer) glRef.deleteBuffer(quadBuffer);
+        if (wallBuffer) glRef.deleteBuffer(wallBuffer);
         if (atlasTex) glRef.deleteTexture(atlasTex);
         if (gridTex) glRef.deleteTexture(gridTex);
       }
