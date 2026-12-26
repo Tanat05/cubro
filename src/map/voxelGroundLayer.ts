@@ -357,8 +357,8 @@ function buildShorelineWallVertices(
   cellStep: number,
 ): Float32Array {
   const stepM = cellStep / WORLD_BLOCKS;
-  const zTop = 0;
-  const zBot = -1 / WORLD_BLOCKS;
+  const zTop = 1 / WORLD_BLOCKS;
+  const zBot = 0;
   const out: number[] = [];
 
   for (let cy = 0; cy < h; cy++) {
@@ -945,6 +945,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
       gl.depthMask(true);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.disable(gl.CULL_FACE);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -955,7 +956,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, atlasTex);
 
-      // Pass 1: Land top faces (z = 0)
+      // Pass 1: Land top faces (z = +1m when water depth active so water stays at z = 0)
       gl.useProgram(groundProgram);
       gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
       gl.enableVertexAttribArray(gAUvLoc);
@@ -964,7 +965,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       gl.uniformMatrix4fv(gUMatrixLoc, false, shifted);
       gl.uniform2f(gUSpanLoc, spanX, spanY);
       gl.uniform2f(gUGridBlocksLoc, gridW * gridCellStep, gridH * gridCellStep);
-      gl.uniform1f(gUZOffsetLoc, 0.0);
+      gl.uniform1f(gUZOffsetLoc, useWaterDepth ? 1.0 / WORLD_BLOCKS : 0.0);
       gl.uniform2f(gUGridSizeLoc, gridW, gridH);
       gl.uniform1f(gUCellStepLoc, gridCellStep);
       gl.uniform1f(gUBlockCountLoc, ATLAS_COUNT);
@@ -981,8 +982,8 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-      // Pass 2: Water top faces (recessed 1m when zoomed in & enabled, flat on map zoom-out)
-      gl.uniform1f(gUZOffsetLoc, useWaterDepth ? -1.0 / WORLD_BLOCKS : 0.0);
+      // Pass 2: Water top faces (always at z = 0.0 so base map never occludes it)
+      gl.uniform1f(gUZOffsetLoc, 0.0);
       gl.uniform1f(gUPassModeLoc, 1.0);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.disableVertexAttribArray(gAUvLoc);

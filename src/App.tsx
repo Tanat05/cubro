@@ -11,7 +11,7 @@ import {
 } from './textures/texturePackStore';
 import {
   applyGroundBlockLayers,
-  findWaterAnchorLayerId,
+  findVoxelGroundAnchorLayerId,
 } from './map/groundTextures';
 import {
   createVoxelGroundLayer,
@@ -146,7 +146,7 @@ export default function App() {
       voxelControllerRef.current = controller;
 
       if (!map.getLayer(VOXEL_GROUND_LAYER_ID)) {
-        map.addLayer(controller.layer, findWaterAnchorLayerId(map));
+        map.addLayer(controller.layer, findVoxelGroundAnchorLayerId(map));
       }
       void controller.updateAtlas(customPackRef.current);
       map.triggerRepaint();

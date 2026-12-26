@@ -191,6 +191,39 @@ export function findWaterAnchorLayerId(map: MapLibreMap): string | undefined {
 }
 
 /**
+ * Finds the first non-tunnel road/bridge/building/label layer so the voxel ground
+ * renders strictly ABOVE all base map landcover (sand/beach/forest), landuse,
+ * park, aeroway, water, and waterway layers, and strictly BELOW surface roads,
+ * bridges, buildings, and labels.
+ */
+export function findVoxelGroundAnchorLayerId(map: MapLibreMap): string | undefined {
+  const layers = map.getStyle()?.layers ?? [];
+  for (const layer of layers) {
+    if (layer.id.startsWith('cubro-')) continue;
+    if (/tunnel/i.test(layer.id)) continue;
+
+    const srcLayer =
+      'source-layer' in layer && typeof layer['source-layer'] === 'string'
+        ? layer['source-layer']
+        : '';
+    if (
+      srcLayer === 'transportation' ||
+      srcLayer === 'building' ||
+      srcLayer === 'transportation_name' ||
+      srcLayer === 'poi' ||
+      srcLayer === 'place' ||
+      srcLayer === 'water_name'
+    ) {
+      return layer.id;
+    }
+    if (/(road|bridge|rail|highway|building|label|symbol)/i.test(layer.id)) {
+      return layer.id;
+    }
+  }
+  return findWaterAnchorLayerId(map);
+}
+
+/**
  * Adds biome-color ground fallback layers that also serve as queryable vector
  * sources for the world-locked 1m × 1m voxel ground custom layer.
  * Screen-space `*-pattern` layers are intentionally omitted so block textures
