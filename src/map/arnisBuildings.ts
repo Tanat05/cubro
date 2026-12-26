@@ -136,7 +136,7 @@ export function applyArnisBuildingModeling(
       // 1. Pitched / hipped stepped roofs (Villager Cottage, Woodland Mansion, Terracotta Villa)
       if (style === 0 || style === 1 || style === 2) {
         if (edgeDist > 1) {
-          const maxRise = style === 1 ? 5 : 3;
+          const maxRise = style === 1 ? 4 : 2;
           const rise = Math.min(edgeDist - 1, maxRise);
           heightGrid[idx] = bh + rise;
         }
@@ -159,26 +159,21 @@ export function applyArnisBuildingModeling(
           }
         }
 
-        // Supertall skyscraper stepped upper setback crown
+        // Supertall skyscraper single clean upper setback
         if (style === 5 && bh >= 50 && edgeDist >= 3) {
-          nextH += Math.min(8, (edgeDist - 2) * 2);
+          nextH += 6;
         }
 
-        // Rooftop mechanical penthouses, stair bulkheads & HVAC units (world-locked 4×4 / 6×6 grid)
-        if (bh >= 14 && edgeDist >= 3) {
+        // Large flat-roof buildings: at most one clean inset mechanical core on a 12×12 world grid
+        if (bh >= 16 && edgeDist >= 4) {
           const wx = minBx + cx * cellStep;
-          const coarseX = Math.floor(wx / 4);
-          const coarseY = Math.floor(wy / 4);
-          const blockHash = arnisHash2(0x51a7c3d1, coarseX, coarseY) % 100;
-
-          if (blockHash < 18) {
-            // Stair bulkhead / penthouse (+3 or +4 blocks)
-            nextH += blockHash < 8 ? 4 : 3;
-          } else {
-            // Secondary HVAC / vent clusters on coarser 6×6 grid
-            const hvacHash = arnisHash2(0x2f6e2b1, Math.floor(wx / 6), Math.floor(wy / 6)) % 100;
-            if (hvacHash < 20 && ((wx >> 1) & 1) === 0 && ((wy >> 1) & 1) === 0) {
-              nextH += 2;
+          const coarseX = Math.floor(wx / 12);
+          const coarseY = Math.floor(wy / 12);
+          if (((coarseX + coarseY) % 3 + 3) % 3 === 0) {
+            const localX = ((Math.floor(wx) % 12) + 12) % 12;
+            const localY = ((Math.floor(wy) % 12) + 12) % 12;
+            if (localX >= 4 && localX < 8 && localY >= 4 && localY < 8) {
+              nextH += 3;
             }
           }
         }

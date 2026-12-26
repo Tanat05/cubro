@@ -111,57 +111,62 @@ float pickModularTile(float style, float isRoof, float bh, vec2 blk) {
   float mu3 = mod(u, 3.0);
 
   if (style < 0.5) {
-    // 0: Villager Village Cottage (spruce roof, cobble base, oak_log pillars, glass, oak_planks)
-    if (isRoof > 0.5) return 2.0;
+    // 0: Villager Village Cottage (clean spruce fascia/roof, cobble plinth, oak_log pillars, crisp 1x1 window)
+    if (isRoof > 0.5 || y >= bh - 1.5) return 2.0;
     if (y < 1.0) return 0.0;
-    if (mu4 < 0.5) return 3.0;
-    if (y >= 1.5 && y < 2.5 && mu4 >= 1.5 && mu4 < 2.5) return 7.0;
+    if (mu4 < 1.0) return 3.0;
+    if (y >= 2.0 && y < 3.0 && mu4 >= 2.0 && mu4 < 3.0) return 7.0;
     return 1.0;
   }
 
   if (style < 1.5) {
-    // 1: Woodland Mansion (deepslate roof, 2m cobble base, oak_log pillars, 2x2 glass, spruce_planks)
-    if (isRoof > 0.5) return 11.0;
+    // 1: Woodland Mansion (deep deepslate roof/eaves, cobble plinth, oak_log pillars, clean floor rhythm)
+    if (isRoof > 0.5 || y >= bh - 2.5) return 11.0;
     if (y < 2.0) return 0.0;
-    if (mu4 < 0.5) return 3.0;
-    if (mod(y, 4.0) >= 1.0 && mod(y, 4.0) < 3.0 && mu4 >= 1.5 && mu4 < 3.5) return 7.0;
+    if (mu4 < 1.0) return 3.0;
+    float fy = mod(y - 2.0, 4.0);
+    if (fy >= 1.0 && fy < 3.0 && mu4 >= 1.5 && mu4 < 3.5) return 7.0;
     return 2.0;
   }
 
   if (style < 2.5) {
-    // 2: Terracotta Villa / Townhouse (bricks roof, stone_bricks base, white_concrete trim, terracotta)
-    if (isRoof > 0.5) return 5.0;
+    // 2: Terracotta Villa / Townhouse (clean brick roof/trim, stone_bricks plinth, white slab, clean window)
+    if (isRoof > 0.5 || y >= bh - 1.5) return 5.0;
     if (y < 1.5) return 4.0;
-    if (mod(y, 3.0) < 0.5) return 8.0;
-    if (mu4 >= 1.5 && mu4 < 2.5 && mod(y, 3.0) >= 1.0) return 7.0;
+    if (mod(y, 3.0) < 0.8) return 8.0;
+    if (mu4 >= 1.5 && mu4 < 2.5 && mod(y, 3.0) >= 1.0 && mod(y, 3.0) < 2.5) return 7.0;
     return 6.0;
   }
 
   if (style < 3.5) {
-    // 3: Modular Brick Mid-Rise (gray_concrete roof, stone_bricks base & pillars, brick walls, glass)
+    // 3: Modular Brick Mid-Rise (gray_concrete roof, stone_bricks cornice/plinth/pilasters, crisp 2x2 windows)
     if (isRoof > 0.5) return 9.0;
-    if (y < 2.0) return 4.0;
-    if (mu4 < 0.5) return 4.0;
-    if (mod(y, 3.0) >= 1.5 && mu4 >= 1.5 && mu4 < 3.5) return 7.0;
+    if (y >= bh - 1.5) return 4.0;
+    if (y < 2.5) return 4.0;
+    if (mu4 < 1.0) return 4.0;
+    float fy = mod(y - 2.5, 4.0);
+    if (fy < 1.0) return 5.0;
+    if (fy >= 1.0 && fy < 3.0 && mu4 >= 1.5 && mu4 < 3.5) return 7.0;
     return 5.0;
   }
 
   if (style < 4.5) {
-    // 4: Modern Concrete & Glass Tower (deepslate base/roof, white_concrete 4x4 grid, glass)
+    // 4: Modern Concrete & Glass Tower (deepslate roof/plinth, crisp white_concrete frame, clean glass curtain wall)
     if (isRoof > 0.5) return 11.0;
-    if (y < 2.0) return 11.0;
-    if (mod(y, 4.0) < 0.5) return 8.0;
-    if (mu4 < 0.5) return 8.0;
+    if (y >= bh - 1.5) return 8.0;
+    if (y < 3.0) return 11.0;
+    if (mod(y, 4.0) < 1.0) return 8.0;
+    if (mu4 < 1.0) return 8.0;
     return 7.0;
   }
 
   if (style < 5.5) {
-    // 5: Supertall Skyscraper (glowstone crown, black_concrete bands, deepslate ribs, glass)
+    // 5: Supertall Skyscraper (deepslate roof, glowstone crown, black_concrete plinth/spandrels, ribs, glass)
     if (isRoof > 0.5) return 11.0;
     if (y >= bh - 1.5) return 12.0;
-    if (y < 3.0) return 10.0;
-    if (mod(y, 4.0) < 0.5) return 10.0;
-    if (mu3 < 0.5) return 11.0;
+    if (y < 3.5) return 10.0;
+    if (mod(y, 4.0) < 1.0) return 10.0;
+    if (mu3 < 1.0) return 11.0;
     return 7.0;
   }
 
