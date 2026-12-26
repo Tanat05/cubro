@@ -19,6 +19,7 @@ import {
   pickDemZoom,
   sampleElevationBlocks,
 } from './terrainElevation';
+import { stampLandmarksIntoGrid } from './landmarks';
 
 export const VOXEL_BUILDING_LAYER_ID = 'cubro-voxel-buildings';
 
@@ -45,6 +46,7 @@ const BUILDING_ATLAS_KEYS: readonly BlockKey[] = [
   'black_concrete', // 10
   'deepslate_tiles', // 11
   'glowstone', // 12
+  'sand', // 13
 ];
 
 const BUILDING_ATLAS_COUNT = BUILDING_ATLAS_KEYS.length;
@@ -63,6 +65,7 @@ const ATLAS_FALLBACK_RGB: readonly (readonly [number, number, number])[] = [
   [30, 32, 38], // black_concrete
   [54, 56, 62], // deepslate_tiles
   [248, 214, 118], // glowstone
+  [219, 211, 160], // sand
 ];
 
 // Vertex layout: x, y, z, style, isRoof, heightBlocks, shade, bx, by
@@ -71,7 +74,7 @@ const STRIDE_BYTES = FLOATS_PER_VERTEX * 4;
 
 const BUILDING_VERT_SRC = `
 attribute vec3 a_pos;
-attribute vec3 a_meta; // x = style (0..3), y = isRoof (0 or 1), z = heightBlocks
+attribute vec3 a_meta; // x = style (0..9), y = isRoof (0 or 1), z = heightBlocks
 attribute float a_shade;
 attribute vec2 a_blockUV;
 uniform mat4 u_matrix;
@@ -102,42 +105,96 @@ ${SAMPLE_MIP_ATLAS_GLSL}
 float pickModularTile(float style, float isRoof, float bh, vec2 blk) {
   float u = floor(blk.x);
   float y = floor(blk.y);
+  float mu4 = mod(u, 4.0);
+  float mu3 = mod(u, 3.0);
 
   if (style < 0.5) {
-    // Style 0: Villager Village house (spruce roof, cobble base, oak_log pillars, glass windows, oak_planks)
+    // 0: Villager Village Cottage (spruce roof, cobble base, oak_log pillars, glass, oak_planks)
     if (isRoof > 0.5) return 2.0;
     if (y < 1.0) return 0.0;
-    float mu = mod(u, 4.0);
-    if (mu < 0.5) return 3.0;
-    if (y >= 1.5 && y < 2.5 && mu >= 1.5 && mu < 2.5) return 7.0;
+    if (mu4 < 0.5) return 3.0;
+    if (y >= 1.5 && y < 2.5 && mu4 >= 1.5 && mu4 < 2.5) return 7.0;
     return 1.0;
   }
 
   if (style < 1.5) {
-    // Style 1: Modular Brick mid-rise (stone_bricks base & pillars, brick walls, framed glass windows)
-    if (isRoof > 0.5) return 9.0;
-    if (y < 2.0) return 4.0;
-    float mu = mod(u, 4.0);
-    if (mu < 0.5) return 4.0;
-    if (mod(y, 3.0) >= 1.5 && mu >= 1.5 && mu < 3.5) return 7.0;
-    return 5.0;
+    // 1: Woodland Mansion (deepslate roof, 2m cobble base, oak_log pillars, 2x2 glass, spruce_planks)
+    if (isRoof > 0.5) return 11.0;
+    if (y < 2.0) return 0.0;
+    if (mu4 < 0.5) return 3.0;
+    if (mod(y, 4.0) >= 1.0 && mod(y, 4.0) < 3.0 && mu4 >= 1.5 && mu4 < 3.5) return 7.0;
+    return 2.0;
   }
 
   if (style < 2.5) {
-    // Style 2: Modern Concrete & Glass tower (white_concrete frame grid, deepslate base/roof, glass curtain)
+    // 2: Terracotta Villa / Townhouse (bricks roof, stone_bricks base, white_concrete trim, terracotta)
+    if (isRoof > 0.5) return 5.0;
+    if (y < 1.5) return 4.0;
+    if (mod(y, 3.0) < 0.5) return 8.0;
+    if (mu4 >= 1.5 && mu4 < 2.5 && mod(y, 3.0) >= 1.0) return 7.0;
+    return 6.0;
+  }
+
+  if (style < 3.5) {
+    // 3: Modular Brick Mid-Rise (gray_concrete roof, stone_bricks base & pillars, brick walls, glass)
+    if (isRoof > 0.5) return 9.0;
+    if (y < 2.0) return 4.0;
+    if (mu4 < 0.5) return 4.0;
+    if (mod(y, 3.0) >= 1.5 && mu4 >= 1.5 && mu4 < 3.5) return 7.0;
+    return 5.0;
+  }
+
+  if (style < 4.5) {
+    // 4: Modern Concrete & Glass Tower (deepslate base/roof, white_concrete 4x4 grid, glass)
     if (isRoof > 0.5) return 11.0;
     if (y < 2.0) return 11.0;
     if (mod(y, 4.0) < 0.5) return 8.0;
-    if (mod(u, 4.0) < 0.5) return 8.0;
+    if (mu4 < 0.5) return 8.0;
     return 7.0;
   }
 
-  // Style 3: Skyscraper (glowstone crown band, black_concrete structural bands, deepslate ribs, glass)
+  if (style < 5.5) {
+    // 5: Supertall Skyscraper (glowstone crown, black_concrete bands, deepslate ribs, glass)
+    if (isRoof > 0.5) return 11.0;
+    if (y >= bh - 1.5) return 12.0;
+    if (y < 3.0) return 10.0;
+    if (mod(y, 4.0) < 0.5) return 10.0;
+    if (mu3 < 0.5) return 11.0;
+    return 7.0;
+  }
+
+  if (style < 6.5) {
+    // 6: Landmark Palace (Gyeongbokgung: deepslate hipped roof, stone base, oak_log columns, terracotta, glowstone eaves)
+    if (isRoof > 0.5) return 11.0;
+    if (y < 4.0) return 4.0;
+    if (y >= bh - 1.5) return 12.0;
+    if (mu3 < 0.5) return 3.0;
+    return 6.0;
+  }
+
+  if (style < 7.5) {
+    // 7: Landmark Red-White Tower (Tokyo Tower: alternating white_concrete & bricks, glowstone deck)
+    if (isRoof > 0.5) return 8.0;
+    if (y >= 145.0 && y < 152.0) return 12.0;
+    if (y >= 210.0 && y < 216.0) return 12.0;
+    if (mod(floor(y / 6.0), 2.0) < 0.5) return 5.0;
+    return 8.0;
+  }
+
+  if (style < 8.5) {
+    // 8: Landmark Sandstone Monument (Pyramid, Big Ben, Empire State: sand & stone_bricks, glowstone accent)
+    if (isRoof > 0.5) return 13.0;
+    if (y >= bh - 2.0) return 12.0;
+    if (mod(floor(y / 12.0), 2.0) < 0.5) return 13.0;
+    if (mu4 < 0.5) return 4.0;
+    return 13.0;
+  }
+
+  // 9: Landmark Iron / Glass Spire (Eiffel, Burj Khalifa, Lotte Tower, N Seoul Tower)
   if (isRoof > 0.5) return 11.0;
-  if (y >= bh - 1.5) return 12.0;
-  if (y < 3.0) return 10.0;
-  if (mod(y, 4.0) < 0.5) return 10.0;
-  if (mod(u, 3.0) < 0.5) return 11.0;
+  if (y >= bh - 2.5) return 12.0;
+  if (mod(y, 6.0) < 0.5) return 8.0;
+  if (mu3 < 0.5) return 11.0;
   return 7.0;
 }
 
@@ -159,9 +216,9 @@ void main() {
     rgb = mix(vec3(0.46, 0.72, 0.88), texColor.rgb, 0.75);
   }
 
-  // Subtle glowstone crown self-illumination on skyscrapers
+  // Subtle glowstone self-illumination on crowns, eaves & observation decks
   float shade = v_shade;
-  if (style >= 2.5 && isRoof < 0.5 && floor(v_blockUV.y) >= bh - 1.5) {
+  if (abs(tileId - 12.0) < 0.5) {
     shade = max(shade, 0.98);
   }
 
@@ -224,11 +281,51 @@ function lngLatToBlock(lng: number, lat: number): [number, number] {
   return [x * WORLD_BLOCKS, y * WORLD_BLOCKS];
 }
 
-function pickBuildingStyle(heightBlocks: number): number {
-  if (heightBlocks <= 8) return 0; // Villager Village house
-  if (heightBlocks <= 20) return 1; // Modular Brick mid-rise
-  if (heightBlocks <= 40) return 2; // Modern Concrete/Glass tower
-  return 3; // Skyscraper with Glowstone crown
+function computeFootprintStats(geometry: GeoJSON.Geometry): { areaM2: number; aspect: number } {
+  let minBx = Infinity;
+  let maxBx = -Infinity;
+  let minBy = Infinity;
+  let maxBy = -Infinity;
+
+  const visitRing = (ring: number[][]) => {
+    for (let i = 0; i < ring.length; i++) {
+      const [bx, by] = lngLatToBlock(ring[i][0], ring[i][1]);
+      if (bx < minBx) minBx = bx;
+      if (bx > maxBx) maxBx = bx;
+      if (by < minBy) minBy = by;
+      if (by > maxBy) maxBy = by;
+    }
+  };
+
+  if (geometry.type === 'Polygon') {
+    const rings = geometry.coordinates as number[][][];
+    if (rings[0]) visitRing(rings[0]);
+  } else if (geometry.type === 'MultiPolygon') {
+    const polys = geometry.coordinates as number[][][][];
+    for (let p = 0; p < polys.length; p++) {
+      if (polys[p][0]) visitRing(polys[p][0]);
+    }
+  }
+
+  if (!Number.isFinite(minBx) || !Number.isFinite(maxBx)) {
+    return { areaM2: 120, aspect: 1 };
+  }
+
+  const dx = Math.max(1, maxBx - minBx);
+  const dy = Math.max(1, maxBy - minBy);
+  return {
+    areaM2: dx * dy * 0.72,
+    aspect: Math.max(dx / dy, dy / dx),
+  };
+}
+
+function pickBuildingStyle(heightBlocks: number, areaM2: number, aspect: number): number {
+  if (heightBlocks <= 9 && areaM2 < 160) return 0; // Villager Village Cottage
+  if (heightBlocks >= 7 && heightBlocks <= 18 && areaM2 >= 350) return 1; // Woodland Mansion
+  if (heightBlocks <= 18 && (areaM2 < 350 || aspect > 2.2)) return 2; // Terracotta Villa / Townhouse
+  if (heightBlocks <= 24) return 3; // Modular Brick Mid-Rise
+  if (heightBlocks <= 48) return 4; // Modern Concrete & Glass Tower
+  return 5; // Supertall Skyscraper
 }
 
 function computeBuildingOpacity(zoom: number): number {
@@ -315,6 +412,7 @@ function pushQuad(
 
 function buildBuildingMesh(
   heightGrid: Uint16Array,
+  styleGrid: Uint8Array,
   elevGrid: Uint8Array | null,
   w: number,
   h: number,
@@ -333,7 +431,7 @@ function buildBuildingMesh(
       const bh = heightGrid[rowOff + cx];
       if (bh === 0) continue;
 
-      const style = pickBuildingStyle(bh);
+      const style = styleGrid[rowOff + cx];
       const x0 = cx * stepM;
       const x1 = (cx + 1) * stepM;
       const y0 = cy * stepM;
@@ -561,21 +659,28 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
         continue;
       }
       const heightBlocks = extractBuildingHeight((f.properties ?? {}) as Record<string, unknown>);
-      let list = buckets.get(heightBlocks);
+      const { areaM2, aspect } = computeFootprintStats(f.geometry);
+      const style = pickBuildingStyle(heightBlocks, areaM2, aspect);
+      const bucketKey = heightBlocks * 16 + style;
+      let list = buckets.get(bucketKey);
       if (!list) {
         list = [];
-        buckets.set(heightBlocks, list);
+        buckets.set(bucketKey, list);
       }
       list.push(f);
     }
 
     const heightGrid = new Uint16Array(w * h);
+    const styleGrid = new Uint8Array(w * h);
     offscreenCtx.imageSmoothingEnabled = false;
-    const sortedHeights = Array.from(buckets.keys()).sort((a, b) => a - b);
+    const sortedKeys = Array.from(buckets.keys()).sort((a, b) => a - b);
 
-    for (const heightBlocks of sortedHeights) {
-      const list = buckets.get(heightBlocks);
+    for (const bucketKey of sortedKeys) {
+      const list = buckets.get(bucketKey);
       if (!list || list.length === 0) continue;
+
+      const heightBlocks = Math.floor(bucketKey / 16);
+      const style = bucketKey % 16;
 
       offscreenCtx.clearRect(0, 0, w, h);
       offscreenCtx.fillStyle = '#ffffff';
@@ -595,9 +700,13 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       for (let i = 0; i < w * h; i++) {
         if (pixels[i * 4 + 3] >= 128) {
           heightGrid[i] = heightBlocks;
+          styleGrid[i] = style;
         }
       }
     }
+
+    // Stamp dedicated 3D voxel world landmarks (overwriting base polygons at landmark footprints)
+    stampLandmarksIntoGrid(heightGrid, styleGrid, minBx, minBy, w, h, cellStep, WORLD_BLOCKS);
 
     let elevGrid: Uint8Array | null = null;
     if (!flat2D && terrainElevationEnabled) {
@@ -619,6 +728,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
 
     const mesh = buildBuildingMesh(
       heightGrid,
+      styleGrid,
       elevGrid,
       w,
       h,
