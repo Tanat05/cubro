@@ -162,6 +162,26 @@ function findGroundAnchorLayerId(map: MapLibreMap): string | undefined {
   return undefined;
 }
 
+function findWaterAnchorLayerId(map: MapLibreMap): string | undefined {
+  const layers = map.getStyle()?.layers ?? [];
+  let lastWaterIdx = -1;
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i];
+    if (layer.id.startsWith('cubro-ground-')) continue;
+    const srcLayer =
+      'source-layer' in layer && typeof layer['source-layer'] === 'string'
+        ? layer['source-layer']
+        : '';
+    if (srcLayer === 'water' || layer.id === 'water') {
+      lastWaterIdx = i;
+    }
+  }
+  if (lastWaterIdx >= 0 && lastWaterIdx + 1 < layers.length) {
+    return layers[lastWaterIdx + 1].id;
+  }
+  return findGroundAnchorLayerId(map);
+}
+
 /**
  * Replaces ONLY the map's ground layers (grass, forest, sand, snow, urban stone,
  * farmland/path, water) with Minecraft 1m × 1m block textures placed strictly
@@ -170,10 +190,11 @@ function findGroundAnchorLayerId(map: MapLibreMap): string | undefined {
 export function applyGroundBlockLayers(map: MapLibreMap): void {
   const sourceId = detectVectorSourceId(map);
   const beforeId = findGroundAnchorLayerId(map);
+  const waterBeforeId = findWaterAnchorLayerId(map);
 
-  const ensureLayer = (spec: AddLayerObject) => {
+  const ensureLayer = (spec: AddLayerObject, anchorId: string | undefined = beforeId) => {
     if (map.getLayer(spec.id)) return;
-    map.addLayer(spec, beforeId);
+    map.addLayer(spec, anchorId);
   };
 
   // Smooth blend from clean Minecraft biome colors (low zoom) into crisp 16px block textures (street zoom)
@@ -357,24 +378,49 @@ export function applyGroundBlockLayers(map: MapLibreMap): void {
     },
   });
 
-  // 6. Water bodies → water_still blocks (strictly below bridges, roads & labels)
-  ensureLayer({
-    id: 'cubro-ground-water-color',
-    type: 'fill',
-    source: sourceId,
-    'source-layer': 'water',
-    paint: {
-      'fill-color': '#2f63e0',
+  // 6. Water bodies & waterways → water_still blocks placed right ABOVE Liberty's built-in water layer
+  // (tunnel_* precedes water in Liberty, so using waterBeforeId prevents water from being hidden)
+  ensureLayer(
+    {
+      id: 'cubro-ground-water-color',
+      type: 'fill',
+      source: sourceId,
+      'source-layer': 'water',
+      paint: {
+        'fill-color': '#2f63e0',
+      },
     },
-  });
-  ensureLayer({
-    id: 'cubro-ground-water-pattern',
-    type: 'fill',
-    source: sourceId,
-    'source-layer': 'water',
-    paint: {
-      'fill-pattern': groundTexId('water_still'),
-      'fill-opacity': patternOpacity,
+    waterBeforeId,
+  );
+  ensureLayer(
+    {
+      id: 'cubro-ground-water-pattern',
+      type: 'fill',
+      source: sourceId,
+      'source-layer': 'water',
+      paint: {
+        'fill-pattern': groundTexId('water_still'),
+        'fill-opacity': patternOpacity,
+      },
     },
-  });
+    waterBeforeId,
+  );
+  ensureLayer(
+    {
+      id: 'cubro-ground-waterway-line',
+      type: 'line',
+      source: sourceId,
+      'source-layer': 'waterway',
+      layout: {
+        'line-join': 'round',
+        'line-cap': 'round',
+      },
+      paint: {
+        'line-pattern': groundTexId('water_still'),
+        'line-width': ['interpolate', ['linear'], ['zoom'], 12, 2, 16, 8, 18, 16],
+        'line-opacity': patternOpacity,
+      },
+    },
+    waterBeforeId,
+  );
 }
