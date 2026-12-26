@@ -335,8 +335,8 @@ function computeBuildingOpacity(zoom: number): number {
 }
 
 function computeBuildingMipLevel(zoom: number, pitch: number): number {
-  const pitchBias = 0.5 + (Math.max(0, pitch) / 70) * 0.9;
-  return Math.max(0, Math.min(4, Math.log2(16 / Math.pow(2, zoom - 16)) + pitchBias));
+  const pitchBias = (Math.max(0, pitch) / 70) * 0.35;
+  return Math.max(0, Math.min(4, 17.5 - zoom + pitchBias));
 }
 
 function extractBuildingHeight(props: Record<string, unknown>): number {
@@ -475,7 +475,10 @@ function buildBuildingMesh(
         const nBh = inBounds ? heightGrid[nIdx] : 0;
         const nGround = inBounds && elevGrid ? elevGrid[nIdx] : groundElev;
         const myTopBlocks = groundElev + bankOffset + bh;
-        const nTopBlocks = nGround + bankOffset + nBh;
+        const nTopBlocks =
+          nBh === 0
+            ? Math.min(groundElev, nGround) + bankOffset
+            : nGround + bankOffset + nBh;
         if (myTopBlocks <= nTopBlocks) return;
 
         const zBot = nTopBlocks * invWorld;
@@ -715,7 +718,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     stampLandmarksIntoGrid(heightGrid, styleGrid, minBx, minBy, w, h, cellStep, WORLD_BLOCKS);
 
     let elevGrid: Uint8Array | null = null;
-    if (!flat2D && terrainElevationEnabled) {
+    if (!flat2D && terrainElevationEnabled && zoom >= 13.5) {
       const demZ = pickDemZoom(zoom);
       ensureTerrariumTilesForBounds(minBx, minBy, maxBx, maxBy, WORLD_BLOCKS, demZ, () => {
         scheduleRebuild(60);
@@ -725,7 +728,6 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
         const rowOff = cy * w;
         const by = minBy + (cy + 0.5) * cellStep;
         for (let cx = 0; cx < w; cx++) {
-          if (heightGrid[rowOff + cx] === 0) continue;
           const bx = minBx + (cx + 0.5) * cellStep;
           elevGrid[rowOff + cx] = sampleElevationBlocks(bx, by, WORLD_BLOCKS, demZ) ?? 0;
         }

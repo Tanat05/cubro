@@ -27,7 +27,7 @@ export const VOXEL_GROUND_LAYER_ID = 'cubro-voxel-ground';
  * 2^25 blocks across Web Mercator [0, 1].
  * At Seoul's latitude (37.5665°), 1 block ≈ 0.946m (~1m × 1m Minecraft block).
  */
-const WORLD_BLOCKS = 33554432;
+export const WORLD_BLOCKS = 33554432;
 const MAX_GRID_DIM = 768;
 
 const ID_GRASS = 0;
@@ -206,6 +206,24 @@ void main() {
 const WALL_FLOATS_PER_VERTEX = 7; // x, y, z, u, v, tile, shade
 const WALL_STRIDE = WALL_FLOATS_PER_VERTEX * 4;
 
+const ROUTE_VERT_SRC = `
+attribute vec3 a_pos;
+uniform mat4 u_matrix;
+
+void main() {
+  gl_Position = u_matrix * vec4(a_pos, 1.0);
+}
+`;
+
+const ROUTE_FRAG_SRC = `
+precision mediump float;
+uniform vec4 u_color;
+
+void main() {
+  gl_FragColor = vec4(u_color.rgb * u_color.a, u_color.a);
+}
+`;
+
 function compileShader(
   gl: WebGLRenderingContext | WebGL2RenderingContext,
   type: number,
@@ -274,8 +292,8 @@ function computeOpacity(_zoom: number): number {
 }
 
 function computeMipLevel(zoom: number, pitch: number): number {
-  const pitchBias = 0.5 + (Math.max(0, pitch) / 70) * 0.9;
-  return Math.max(0, Math.min(4, Math.log2(16 / Math.pow(2, zoom - 16)) + pitchBias));
+  const pitchBias = (Math.max(0, pitch) / 70) * 0.35;
+  return Math.max(0, Math.min(4, 17.5 - zoom + pitchBias));
 }
 
 function urbanBlockId(cls: string): number {
@@ -502,6 +520,67 @@ function buildSteppedTerrainMesh(
   return new Float32Array(out);
 }
 
+function buildRouteRibbonMesh(
+  coords: [number, number][],
+  minBx: number,
+  minBy: number,
+  cellStep: number,
+  demZ: number,
+  waterDepthEnabled: boolean,
+): Float32Array {
+  if (coords.length < 2) return new Float32Array(0);
+  const invWorld = 1 / WORLD_BLOCKS;
+  const bankOffset = waterDepthEnabled ? 1 : 0;
+  const halfWidth = Math.max(1.5, cellStep * 0.75) * invWorld;
+  const maxSegBlocks = Math.max(8, cellStep * 4);
+  const out: number[] = [];
+
+  for (let i = 0; i < coords.length - 1; i++) {
+    const [bx0, by0] = lngLatToBlock(coords[i][0], coords[i][1]);
+    const [bx1, by1] = lngLatToBlock(coords[i + 1][0], coords[i + 1][1]);
+    const dxB = bx1 - bx0;
+    const dyB = by1 - by0;
+    const lenB = Math.hypot(dxB, dyB);
+    if (lenB < 1e-4) continue;
+
+    // Perpendicular unit normal in block space
+    const nx = (-dyB / lenB) * halfWidth;
+    const ny = (dxB / lenB) * halfWidth;
+
+    const steps = Math.max(1, Math.min(64, Math.ceil(lenB / maxSegBlocks)));
+    for (let s = 0; s < steps; s++) {
+      const t0 = s / steps;
+      const t1 = (s + 1) / steps;
+      const sbx0 = bx0 + dxB * t0;
+      const sby0 = by0 + dyB * t0;
+      const sbx1 = bx0 + dxB * t1;
+      const sby1 = by0 + dyB * t1;
+
+      const x0 = (sbx0 - minBx) * invWorld;
+      const y0 = (sby0 - minBy) * invWorld;
+      const x1 = (sbx1 - minBx) * invWorld;
+      const y1 = (sby1 - minBy) * invWorld;
+
+      const e0 = sampleElevationBlocks(sbx0, sby0, WORLD_BLOCKS, demZ) ?? 0;
+      const e1 = sampleElevationBlocks(sbx1, sby1, WORLD_BLOCKS, demZ) ?? 0;
+      const z0 = (e0 + bankOffset + 0.6) * invWorld;
+      const z1 = (e1 + bankOffset + 0.6) * invWorld;
+
+      // Two triangles forming one ribbon segment
+      out.push(
+        x0 + nx, y0 + ny, z0,
+        x0 - nx, y0 - ny, z0,
+        x1 + nx, y1 + ny, z1,
+        x1 + nx, y1 + ny, z1,
+        x0 - nx, y0 - ny, z0,
+        x1 - nx, y1 - ny, z1,
+      );
+    }
+  }
+
+  return new Float32Array(out);
+}
+
 export interface VoxelGroundController {
   layer: CustomLayerInterface;
   updateAtlas: (customPack: LoadedTexturePack | null) => Promise<void>;
@@ -509,6 +588,7 @@ export interface VoxelGroundController {
   setBlockRoadsEnabled: (enabled: boolean) => void;
   setFlat2D: (flat: boolean) => void;
   setTerrainElevationEnabled: (enabled: boolean) => void;
+  setRouteCoords: (coords: [number, number][] | null) => void;
   invalidate: () => void;
   destroy: () => void;
 }
@@ -517,8 +597,10 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   let glRef: WebGLRenderingContext | WebGL2RenderingContext | null = null;
   let groundProgram: WebGLProgram | null = null;
   let wallProgram: WebGLProgram | null = null;
+  let routeProgram: WebGLProgram | null = null;
   let quadBuffer: WebGLBuffer | null = null;
   let wallBuffer: WebGLBuffer | null = null;
+  let routeBuffer: WebGLBuffer | null = null;
   let atlasTex: WebGLTexture | null = null;
   let gridTex: WebGLTexture | null = null;
 
@@ -551,6 +633,11 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   let wUOpacityLoc: WebGLUniformLocation | null = null;
   let wUMipLevelLoc: WebGLUniformLocation | null = null;
 
+  // 3D elevated route shader locations
+  let rAPosLoc = -1;
+  let rUMatrixLoc: WebGLUniformLocation | null = null;
+  let rUColorLoc: WebGLUniformLocation | null = null;
+
   let atlasReady = false;
   let pendingAtlasData: Uint8Array | null = null;
   let waterDepthEnabled = true;
@@ -558,6 +645,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   let flat2D = false;
   let terrainElevationEnabled = false;
   let terrainMeshMode = false;
+  let routeCoords: [number, number][] | null = null;
 
   let gridActive = false;
   let gridMinBx = 0;
@@ -567,12 +655,14 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   let gridCellStep = 1;
   let gridBaseStep = 1;
   let wallVertexCount = 0;
+  let routeVertexCount = 0;
 
   let pendingGridData: {
     data: Uint8Array;
     w: number;
     h: number;
     wallVerts: Float32Array;
+    routeVerts: Float32Array;
   } | null = null;
 
   let rebuildTimer: number | null = null;
@@ -613,6 +703,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     w: number,
     h: number,
     wallVerts: Float32Array,
+    routeVerts: Float32Array,
   ) => {
     if (!gridTex) {
       gridTex = gl.createTexture();
@@ -637,6 +728,17 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       wallVertexCount = wallVerts.length / WALL_FLOATS_PER_VERTEX;
     } else {
       wallVertexCount = 0;
+    }
+
+    if (!routeBuffer) {
+      routeBuffer = gl.createBuffer();
+    }
+    if (routeBuffer) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, routeBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, routeVerts, gl.DYNAMIC_DRAW);
+      routeVertexCount = routeVerts.length / 3;
+    } else {
+      routeVertexCount = 0;
     }
   };
 
@@ -830,7 +932,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     }
 
     // Optional Minecraft block roads (stamped AFTER water so bridges cross cleanly over rivers)
-    if (blockRoadsEnabled && map.getLayer(ROAD_QUERY_LAYER_ID)) {
+    if (blockRoadsEnabled && zoom >= 13 && cellStep <= 8 && map.getLayer(ROAD_QUERY_LAYER_ID)) {
       const roadFeatures = map.queryRenderedFeatures({ layers: [ROAD_QUERY_LAYER_ID] });
       type RoadFeature = (typeof roadFeatures)[number];
       const tiers: Array<{ blockId: number; width: number; features: RoadFeature[] }> = [
@@ -888,6 +990,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     }
 
     let wallVerts: Float32Array;
+    let routeVerts: Float32Array = new Float32Array(0);
     if (useTerrainMesh) {
       const demZ = pickDemZoom(zoom);
       ensureTerrariumTilesForBounds(minBx, minBy, maxBx, maxBy, WORLD_BLOCKS, demZ, () => {
@@ -906,6 +1009,16 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         }
       }
       wallVerts = buildSteppedTerrainMesh(gridIds, elevGrid, w, h, cellStep);
+      if (routeCoords && routeCoords.length >= 2) {
+        routeVerts = buildRouteRibbonMesh(
+          routeCoords,
+          minBx,
+          minBy,
+          cellStep,
+          demZ,
+          waterDepthEnabled,
+        );
+      }
       terrainMeshMode = true;
     } else {
       wallVerts =
@@ -922,7 +1035,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     gridCellStep = cellStep;
     gridBaseStep = baseStep;
     gridActive = true;
-    pendingGridData = { data: gridData, w, h, wallVerts };
+    pendingGridData = { data: gridData, w, h, wallVerts, routeVerts };
     map.triggerRepaint();
   };
 
@@ -991,6 +1104,13 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         wUMipLevelLoc = gl.getUniformLocation(wallProgram, 'u_mipLevel');
       }
 
+      routeProgram = linkProgram(gl, ROUTE_VERT_SRC, ROUTE_FRAG_SRC);
+      if (routeProgram) {
+        rAPosLoc = gl.getAttribLocation(routeProgram, 'a_pos');
+        rUMatrixLoc = gl.getUniformLocation(routeProgram, 'u_matrix');
+        rUColorLoc = gl.getUniformLocation(routeProgram, 'u_color');
+      }
+
       quadBuffer = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
       gl.bufferData(
@@ -1000,6 +1120,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       );
 
       wallBuffer = gl.createBuffer();
+      routeBuffer = gl.createBuffer();
 
       map.on('move', onMove);
       map.on('moveend', onMoveEnd);
@@ -1023,6 +1144,10 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         gl.deleteProgram(wallProgram);
         wallProgram = null;
       }
+      if (routeProgram) {
+        gl.deleteProgram(routeProgram);
+        routeProgram = null;
+      }
       if (quadBuffer) {
         gl.deleteBuffer(quadBuffer);
         quadBuffer = null;
@@ -1030,6 +1155,10 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       if (wallBuffer) {
         gl.deleteBuffer(wallBuffer);
         wallBuffer = null;
+      }
+      if (routeBuffer) {
+        gl.deleteBuffer(routeBuffer);
+        routeBuffer = null;
       }
       if (atlasTex) {
         gl.deleteTexture(atlasTex);
@@ -1040,6 +1169,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         gridTex = null;
       }
       wallVertexCount = 0;
+      routeVertexCount = 0;
       atlasReady = false;
       glRef = null;
     },
@@ -1058,6 +1188,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
           pendingGridData.w,
           pendingGridData.h,
           pendingGridData.wallVerts,
+          pendingGridData.routeVerts,
         );
         pendingGridData = null;
       }
@@ -1130,6 +1261,17 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
           gl.disableVertexAttribArray(wAUvLoc);
           gl.disableVertexAttribArray(wATileLoc);
           gl.disableVertexAttribArray(wAShadeLoc);
+        }
+
+        if (routeProgram && routeBuffer && routeVertexCount > 0) {
+          gl.useProgram(routeProgram);
+          gl.bindBuffer(gl.ARRAY_BUFFER, routeBuffer);
+          gl.enableVertexAttribArray(rAPosLoc);
+          gl.vertexAttribPointer(rAPosLoc, 3, gl.FLOAT, false, 12, 0);
+          gl.uniformMatrix4fv(rUMatrixLoc, false, shifted);
+          gl.uniform4f(rUColorLoc, 0.012, 0.78, 0.353, 0.96);
+          gl.drawArrays(gl.TRIANGLES, 0, routeVertexCount);
+          gl.disableVertexAttribArray(rAPosLoc);
         }
       } else {
         // Pass 1: Land top faces (z = +1m when water depth active so water stays at z = 0)
@@ -1229,6 +1371,14 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     map.triggerRepaint();
   };
 
+  const setRouteCoords = (coords: [number, number][] | null): void => {
+    routeCoords = coords && coords.length >= 2 ? coords : null;
+    if (terrainMeshMode) {
+      scheduleRebuild(0);
+    }
+    map.triggerRepaint();
+  };
+
   const invalidate = (): void => {
     scheduleRebuild(0);
   };
@@ -1249,8 +1399,10 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
       if (glRef) {
         if (groundProgram) glRef.deleteProgram(groundProgram);
         if (wallProgram) glRef.deleteProgram(wallProgram);
+        if (routeProgram) glRef.deleteProgram(routeProgram);
         if (quadBuffer) glRef.deleteBuffer(quadBuffer);
         if (wallBuffer) glRef.deleteBuffer(wallBuffer);
+        if (routeBuffer) glRef.deleteBuffer(routeBuffer);
         if (atlasTex) glRef.deleteTexture(atlasTex);
         if (gridTex) glRef.deleteTexture(gridTex);
       }
@@ -1265,6 +1417,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     setBlockRoadsEnabled,
     setFlat2D,
     setTerrainElevationEnabled,
+    setRouteCoords,
     invalidate,
     destroy,
   };

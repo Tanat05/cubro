@@ -298,6 +298,16 @@ export function clearRouteOnMap(map: MapLibreMap): void {
   src.setData(emptyFeatureCollection());
 }
 
+export function setRouteVisibility(map: MapLibreMap, visible: boolean): void {
+  const vis = visible ? 'visible' : 'none';
+  if (map.getLayer(ROUTE_CASING_LAYER_ID)) {
+    map.setLayoutProperty(ROUTE_CASING_LAYER_ID, 'visibility', vis);
+  }
+  if (map.getLayer(ROUTE_LINE_LAYER_ID)) {
+    map.setLayoutProperty(ROUTE_LINE_LAYER_ID, 'visibility', vis);
+  }
+}
+
 export function formatDistance(meters: number): string {
   if (meters >= 1000) {
     return `${(meters / 1000).toFixed(1)} km`;

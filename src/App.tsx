@@ -17,6 +17,7 @@ import {
 import {
   createVoxelGroundLayer,
   VOXEL_GROUND_LAYER_ID,
+  WORLD_BLOCKS,
   type VoxelGroundController,
 } from './map/voxelGroundLayer';
 import {
@@ -34,12 +35,17 @@ import {
   renderRouteOnMap,
   saveMapSettings,
   searchPlaces,
+  setRouteVisibility,
   type MapSettings,
   type PlaceResult,
   type RouteCoord,
   type RouteMode,
   type RouteResult,
 } from './map/mapFeatures';
+import {
+  computeElevationOffsetPx,
+  sampleElevationAtLngLat,
+} from './map/terrainElevation';
 
 const SEOUL_CENTER: [number, number] = [126.978, 37.5665];
 const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
@@ -82,6 +88,7 @@ export default function App() {
   const searchMarkerRef = useRef<Marker | null>(null);
   const watchIdRef = useRef<number | null>(null);
   const lastUserCoordsRef = useRef<[number, number] | null>(null);
+  const searchCoordsRef = useRef<[number, number] | null>(null);
   const userHeadingRef = useRef<number>(0);
   const orientationListenerRef = useRef<((e: DeviceOrientationEvent) => void) | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -122,6 +129,34 @@ export default function App() {
   const [routeMode, setRouteMode] = useState<RouteMode>('driving');
   const [routeLoading, setRouteLoading] = useState(false);
   const [routeResult, setRouteResult] = useState<RouteResult | null>(null);
+
+  const syncMarkerElevations = useCallback(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const zoom = map.getZoom();
+    const pitch = map.getPitch();
+    const elevActive = settingsRef.current.terrainElevation && is3DRef.current && zoom >= 13.5;
+
+    const applyOffset = (marker: Marker | null, coords: [number, number] | null) => {
+      if (!marker || !coords) return;
+      if (!elevActive) {
+        marker.setOffset([0, 0]);
+        return;
+      }
+      const elev = sampleElevationAtLngLat(coords[0], coords[1], WORLD_BLOCKS, zoom);
+      const bank = settingsRef.current.waterDepth3D ? 1 : 0;
+      const dy = computeElevationOffsetPx(zoom, pitch, elev + bank, WORLD_BLOCKS);
+      marker.setOffset([0, dy]);
+    };
+
+    applyOffset(userMarkerRef.current, lastUserCoordsRef.current);
+    applyOffset(searchMarkerRef.current, searchCoordsRef.current);
+
+    // Hide flat 2D route line when 3D elevated route ribbon is active
+    if (styleLoadedRef.current) {
+      setRouteVisibility(map, !elevActive);
+    }
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -213,11 +248,16 @@ export default function App() {
 
     map.on('pitch', () => {
       setIs3D(map.getPitch() > 5);
+      syncMarkerElevations();
     });
+    map.on('move', syncMarkerElevations);
+    map.on('zoom', syncMarkerElevations);
 
     mapRef.current = map;
 
     return () => {
+      map.off('move', syncMarkerElevations);
+      map.off('zoom', syncMarkerElevations);
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
@@ -242,7 +282,7 @@ export default function App() {
       map.remove();
       mapRef.current = null;
     };
-  }, []);
+  }, [syncMarkerElevations]);
 
   // Hot-swap voxel ground & building atlases immediately when user loads or resets a .jar / .zip pack
   useEffect(() => {
@@ -280,7 +320,8 @@ export default function App() {
     voxelBuildingRef.current?.setFlat2D(!is3D);
     voxelBuildingRef.current?.setWaterDepthEnabled(depthActive);
     voxelBuildingRef.current?.setTerrainElevationEnabled(elevActive);
-  }, [is3D, settings]);
+    syncMarkerElevations();
+  }, [is3D, settings, syncMarkerElevations]);
 
   const toggleSetting = useCallback((key: keyof MapSettings) => {
     setSettings((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -424,6 +465,7 @@ export default function App() {
         } else {
           userMarkerRef.current.setLngLat(coords);
         }
+        syncMarkerElevations();
 
         if (typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading)) {
           userHeadingRef.current = pos.coords.heading;
@@ -484,6 +526,7 @@ export default function App() {
     const map = mapRef.current;
     if (!map) return;
 
+    searchCoordsRef.current = [place.lng, place.lat];
     if (!searchMarkerRef.current) {
       searchMarkerRef.current = new maplibregl.Marker({ color: '#03c75a' })
         .setLngLat([place.lng, place.lat])
@@ -491,6 +534,7 @@ export default function App() {
     } else {
       searchMarkerRef.current.setLngLat([place.lng, place.lat]);
     }
+    syncMarkerElevations();
 
     map.flyTo({
       center: [place.lng, place.lat],
@@ -583,6 +627,10 @@ export default function App() {
       const route = await fetchRoute(from, to, routeMode);
       setRouteResult(route);
       renderRouteOnMap(map, route.geometry);
+      voxelControllerRef.current?.setRouteCoords(
+        route.geometry.coordinates as [number, number][],
+      );
+      syncMarkerElevations();
 
       const coords = route.geometry.coordinates;
       if (coords.length > 0) {
@@ -612,6 +660,7 @@ export default function App() {
     if (mapRef.current) {
       clearRouteOnMap(mapRef.current);
     }
+    voxelControllerRef.current?.setRouteCoords(null);
     showToast('경로를 지웠어요');
   };
 

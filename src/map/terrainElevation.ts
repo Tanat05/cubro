@@ -140,3 +140,38 @@ export function sampleElevationBlocks(
 
   return Math.max(0, Math.min(220, Math.round(meters)));
 }
+
+export function lngLatToMercatorBlock(
+  lng: number,
+  lat: number,
+  worldBlocks: number,
+): [number, number] {
+  const clampedLat = Math.max(-85, Math.min(85, lat));
+  const x = (lng + 180) / 360;
+  const latRad = (clampedLat * Math.PI) / 180;
+  const y = 0.5 - Math.log(Math.tan(Math.PI / 4 + latRad / 2)) / (2 * Math.PI);
+  return [x * worldBlocks, y * worldBlocks];
+}
+
+export function sampleElevationAtLngLat(
+  lng: number,
+  lat: number,
+  worldBlocks: number,
+  mapZoom: number,
+): number {
+  const demZ = pickDemZoom(mapZoom);
+  const [bx, by] = lngLatToMercatorBlock(lng, lat, worldBlocks);
+  return sampleElevationBlocks(bx, by, worldBlocks, demZ) ?? 0;
+}
+
+export function computeElevationOffsetPx(
+  mapZoom: number,
+  pitchDeg: number,
+  elevBlocks: number,
+  worldBlocks: number,
+): number {
+  const pxPerBlock = (512 * Math.pow(2, mapZoom)) / worldBlocks;
+  const sinPitch = Math.sin((Math.max(0, pitchDeg) * Math.PI) / 180);
+  return -Math.round(elevBlocks * pxPerBlock * sinPitch);
+}
+
