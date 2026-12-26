@@ -555,7 +555,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
   let waterDepthEnabled = true;
   let blockRoadsEnabled = false;
   let flat2D = false;
-  let terrainElevationEnabled = true;
+  let terrainElevationEnabled = false;
   let terrainMeshMode = false;
 
   let gridActive = false;

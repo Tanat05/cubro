@@ -245,9 +245,9 @@ function extractBuildingHeight(props: Record<string, unknown>): number {
   let raw = Number(props.render_height ?? props.height);
   if (!Number.isFinite(raw) || raw <= 0) {
     const levels = Number(props.levels ?? props['building:levels']);
-    raw = Number.isFinite(levels) && levels > 0 ? levels * 3.5 : 10;
+    raw = Number.isFinite(levels) && levels > 0 ? levels * 3.5 : 6;
   }
-  return Math.max(3, Math.min(80, Math.round(raw)));
+  return Math.max(1, Math.min(1000, Math.round(raw)));
 }
 
 function drawPolygonCoords(
@@ -314,7 +314,7 @@ function pushQuad(
 }
 
 function buildBuildingMesh(
-  heightGrid: Uint8Array,
+  heightGrid: Uint16Array,
   elevGrid: Uint8Array | null,
   w: number,
   h: number,
@@ -433,7 +433,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
   let visible = true;
   let waterDepthEnabled = true;
   let flat2D = false;
-  let terrainElevationEnabled = true;
+  let terrainElevationEnabled = false;
 
   let meshActive = false;
   let gridMinBx = 0;
@@ -569,7 +569,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       list.push(f);
     }
 
-    const heightGrid = new Uint8Array(w * h);
+    const heightGrid = new Uint16Array(w * h);
     offscreenCtx.imageSmoothingEnabled = false;
     const sortedHeights = Array.from(buckets.keys()).sort((a, b) => a - b);
 

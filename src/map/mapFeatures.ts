@@ -17,10 +17,10 @@ export const DEFAULT_MAP_SETTINGS: MapSettings = {
   showBuildings: true,
   waterDepth3D: true,
   blockRoads: false,
-  terrainElevation: true,
+  terrainElevation: false,
 };
 
-const SETTINGS_STORAGE_KEY = 'cubro_settings_v1';
+const SETTINGS_STORAGE_KEY = 'cubro_settings_v2';
 
 export function loadMapSettings(): MapSettings {
   try {
