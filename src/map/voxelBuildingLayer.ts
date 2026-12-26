@@ -3,7 +3,12 @@ import type {
   CustomRenderMethodInput,
   Map as MapLibreMap,
 } from 'maplibre-gl';
-import { BUILDING_QUERY_LAYER_ID } from './groundTextures';
+import {
+  getDefaultBlockTextureUrl,
+  type BlockKey,
+  type LoadedTexturePack,
+} from '../textures/texturePackStore';
+import { BUILDING_QUERY_LAYER_ID, loadBlockImageData } from './groundTextures';
 
 export const VOXEL_BUILDING_LAYER_ID = 'cubro-voxel-buildings';
 
@@ -15,23 +20,59 @@ const WORLD_BLOCKS = 33554432;
 const MAX_GRID_DIM = 512;
 const MIN_BUILDING_ZOOM = 14.5;
 const FADE_END_ZOOM = 15.1;
+const TILE_PX = 16;
 
-const FLOATS_PER_VERTEX = 9; // x, y, z, r, g, b, shade, bx, by
+const BUILDING_ATLAS_KEYS: readonly BlockKey[] = [
+  'cobblestone', // 0
+  'oak_planks', // 1
+  'spruce_planks', // 2
+  'oak_log', // 3
+  'stone_bricks', // 4
+  'bricks', // 5
+  'terracotta', // 6
+  'glass', // 7
+  'white_concrete', // 8
+  'gray_concrete', // 9
+  'black_concrete', // 10
+  'deepslate_tiles', // 11
+  'glowstone', // 12
+];
+
+const BUILDING_ATLAS_COUNT = BUILDING_ATLAS_KEYS.length;
+
+const ATLAS_FALLBACK_RGB: readonly (readonly [number, number, number])[] = [
+  [136, 136, 136], // cobblestone
+  [162, 130, 78], // oak_planks
+  [114, 84, 48], // spruce_planks
+  [102, 76, 46], // oak_log
+  [122, 122, 122], // stone_bricks
+  [150, 97, 83], // bricks
+  [152, 94, 67], // terracotta
+  [175, 224, 240], // glass
+  [226, 229, 232], // white_concrete
+  [90, 94, 98], // gray_concrete
+  [30, 32, 38], // black_concrete
+  [54, 56, 62], // deepslate_tiles
+  [248, 214, 118], // glowstone
+];
+
+// Vertex layout: x, y, z, style, isRoof, heightBlocks, shade, bx, by
+const FLOATS_PER_VERTEX = 9;
 const STRIDE_BYTES = FLOATS_PER_VERTEX * 4;
 
 const BUILDING_VERT_SRC = `
 attribute vec3 a_pos;
-attribute vec3 a_color;
+attribute vec3 a_meta; // x = style (0..3), y = isRoof (0 or 1), z = heightBlocks
 attribute float a_shade;
 attribute vec2 a_blockUV;
 uniform mat4 u_matrix;
-varying vec3 v_color;
+varying vec3 v_meta;
 varying float v_shade;
 varying vec2 v_blockUV;
 
 void main() {
   gl_Position = u_matrix * vec4(a_pos, 1.0);
-  v_color = a_color;
+  v_meta = a_meta;
   v_shade = a_shade;
   v_blockUV = a_blockUV;
 }
@@ -39,18 +80,104 @@ void main() {
 
 const BUILDING_FRAG_SRC = `
 precision highp float;
+uniform sampler2D u_atlasTex;
+uniform float u_tileCount;
 uniform float u_opacity;
-uniform float u_gridStrength;
-varying vec3 v_color;
+uniform float u_detailBlend;
+varying vec3 v_meta;
 varying float v_shade;
 varying vec2 v_blockUV;
 
-void main() {
-  vec2 f = fract(v_blockUV);
-  float edge = min(min(f.x, f.y), min(1.0 - f.x, 1.0 - f.y));
-  float gridLine = edge < 0.055 ? (1.0 - 0.075 * u_gridStrength) : 1.0;
+vec3 styleFallbackColor(float style, float isRoof) {
+  if (style < 0.5) {
+    // Villager Village house
+    return isRoof > 0.5 ? vec3(0.45, 0.33, 0.19) : vec3(0.76, 0.65, 0.46);
+  }
+  if (style < 1.5) {
+    // Modular Brick mid-rise
+    return isRoof > 0.5 ? vec3(0.42, 0.44, 0.46) : vec3(0.62, 0.41, 0.35);
+  }
+  if (style < 2.5) {
+    // Modern Concrete & Glass tower
+    return isRoof > 0.5 ? vec3(0.28, 0.30, 0.34) : vec3(0.78, 0.84, 0.88);
+  }
+  // Skyscraper with Glowstone crown
+  return isRoof > 0.5 ? vec3(0.22, 0.24, 0.28) : vec3(0.32, 0.36, 0.44);
+}
 
-  vec3 rgb = v_color * v_shade * gridLine;
+float pickModularTile(float style, float isRoof, float bh, vec2 blk) {
+  float u = floor(blk.x);
+  float y = floor(blk.y);
+
+  if (style < 0.5) {
+    // Style 0: Villager Village house (spruce roof, cobble base, oak_log pillars, glass windows, oak_planks)
+    if (isRoof > 0.5) return 2.0;
+    if (y < 1.0) return 0.0;
+    float mu = mod(u, 4.0);
+    if (mu < 0.5) return 3.0;
+    if (y >= 1.5 && y < 2.5 && mu >= 1.5 && mu < 2.5) return 7.0;
+    return 1.0;
+  }
+
+  if (style < 1.5) {
+    // Style 1: Modular Brick mid-rise (stone_bricks base & pillars, brick walls, framed glass windows)
+    if (isRoof > 0.5) return 9.0;
+    if (y < 2.0) return 4.0;
+    float mu = mod(u, 4.0);
+    if (mu < 0.5) return 4.0;
+    if (mod(y, 3.0) >= 1.5 && mu >= 1.5 && mu < 3.5) return 7.0;
+    return 5.0;
+  }
+
+  if (style < 2.5) {
+    // Style 2: Modern Concrete & Glass tower (white_concrete frame grid, deepslate base/roof, glass curtain)
+    if (isRoof > 0.5) return 11.0;
+    if (y < 2.0) return 11.0;
+    if (mod(y, 4.0) < 0.5) return 8.0;
+    if (mod(u, 4.0) < 0.5) return 8.0;
+    return 7.0;
+  }
+
+  // Style 3: Skyscraper (glowstone crown band, black_concrete structural bands, deepslate ribs, glass)
+  if (isRoof > 0.5) return 11.0;
+  if (y >= bh - 1.5) return 12.0;
+  if (y < 3.0) return 10.0;
+  if (mod(y, 4.0) < 0.5) return 10.0;
+  if (mod(u, 3.0) < 0.5) return 11.0;
+  return 7.0;
+}
+
+void main() {
+  float style = v_meta.x;
+  float isRoof = v_meta.y;
+  float bh = v_meta.z;
+
+  vec3 baseRgb = styleFallbackColor(style, isRoof);
+  vec3 rgb = baseRgb;
+
+  if (u_detailBlend > 0.001) {
+    float tileId = pickModularTile(style, isRoof, bh, v_blockUV);
+    float tx = clamp(fract(v_blockUV.x), 0.01, 0.99);
+    float ty = clamp(isRoof > 0.5 ? fract(v_blockUV.y) : 1.0 - fract(v_blockUV.y), 0.01, 0.99);
+    vec2 atlasUV = vec2((tileId + tx) / u_tileCount, ty);
+    vec4 texColor = texture2D(u_atlasTex, atlasUV);
+
+    // Slight warm tint on glass blocks so windows read clearly over concrete/planks
+    vec3 blockRgb = texColor.rgb;
+    if (abs(tileId - 7.0) < 0.5) {
+      blockRgb = mix(vec3(0.46, 0.72, 0.88), texColor.rgb, 0.75);
+    }
+
+    rgb = mix(baseRgb, blockRgb, u_detailBlend);
+  }
+
+  // Subtle glowstone crown self-illumination on skyscrapers
+  float shade = v_shade;
+  if (u_detailBlend > 0.001 && style >= 2.5 && isRoof < 0.5 && floor(v_blockUV.y) >= bh - 1.5) {
+    shade = max(shade, 0.98);
+  }
+
+  rgb *= shade;
   gl_FragColor = vec4(rgb * u_opacity, u_opacity);
 }
 `;
@@ -109,17 +236,23 @@ function lngLatToBlock(lng: number, lat: number): [number, number] {
   return [x * WORLD_BLOCKS, y * WORLD_BLOCKS];
 }
 
-function pickBuildingColor(heightBlocks: number): readonly [number, number, number] {
-  if (heightBlocks <= 8) return [0.90, 0.89, 0.85]; // warm light stone
-  if (heightBlocks <= 20) return [0.83, 0.85, 0.87]; // clean concrete
-  if (heightBlocks <= 40) return [0.74, 0.77, 0.82]; // cool slate
-  return [0.64, 0.70, 0.78]; // skyscraper steel-blue
+function pickBuildingStyle(heightBlocks: number): number {
+  if (heightBlocks <= 8) return 0; // Villager Village house
+  if (heightBlocks <= 20) return 1; // Modular Brick mid-rise
+  if (heightBlocks <= 40) return 2; // Modern Concrete/Glass tower
+  return 3; // Skyscraper with Glowstone crown
 }
 
 function computeBuildingOpacity(zoom: number): number {
   if (zoom <= MIN_BUILDING_ZOOM) return 0;
   if (zoom >= FADE_END_ZOOM) return 1;
   return (zoom - MIN_BUILDING_ZOOM) / (FADE_END_ZOOM - MIN_BUILDING_ZOOM);
+}
+
+function computeBuildingDetailBlend(zoom: number): number {
+  if (zoom <= 14.8) return 0;
+  if (zoom >= 15.8) return 1;
+  return (zoom - 14.8) / (15.8 - 14.8);
 }
 
 function extractBuildingHeight(props: Record<string, unknown>): number {
@@ -179,19 +312,19 @@ function pushQuad(
   dz: number,
   du: number,
   dv: number,
-  r: number,
-  g: number,
-  b: number,
+  style: number,
+  isRoof: number,
+  heightBlocks: number,
   shade: number,
 ): void {
   // Triangle 1: a, b, c
-  out.push(ax, ay, az, r, g, b, shade, au, av);
-  out.push(bx, by, bz, r, g, b, shade, bu, bv);
-  out.push(cx, cy, cz, r, g, b, shade, cu, cv);
+  out.push(ax, ay, az, style, isRoof, heightBlocks, shade, au, av);
+  out.push(bx, by, bz, style, isRoof, heightBlocks, shade, bu, bv);
+  out.push(cx, cy, cz, style, isRoof, heightBlocks, shade, cu, cv);
   // Triangle 2: a, c, d
-  out.push(ax, ay, az, r, g, b, shade, au, av);
-  out.push(cx, cy, cz, r, g, b, shade, cu, cv);
-  out.push(dx, dy, dz, r, g, b, shade, du, dv);
+  out.push(ax, ay, az, style, isRoof, heightBlocks, shade, au, av);
+  out.push(cx, cy, cz, style, isRoof, heightBlocks, shade, cu, cv);
+  out.push(dx, dy, dz, style, isRoof, heightBlocks, shade, du, dv);
 }
 
 function buildBuildingMesh(
@@ -213,7 +346,7 @@ function buildBuildingMesh(
       const bh = heightGrid[rowOff + cx];
       if (bh === 0) continue;
 
-      const [r, g, b] = pickBuildingColor(bh);
+      const style = pickBuildingStyle(bh);
       const x0 = cx * stepM;
       const x1 = (cx + 1) * stepM;
       const y0 = cy * stepM;
@@ -225,14 +358,14 @@ function buildBuildingMesh(
       const v0 = cy * cellStep;
       const v1 = (cy + 1) * cellStep;
 
-      // Top roof face (brightest)
+      // Top roof face (isRoof = 1, brightest)
       pushQuad(
         out,
         x0, y0, zTop, u0, v0,
         x1, y0, zTop, u1, v0,
         x1, y1, zTop, u1, v1,
         x0, y1, zTop, u0, v1,
-        r, g, b, 1.0,
+        style, 1, bh, 1.0,
       );
 
       if (flat2D) continue;
@@ -247,7 +380,7 @@ function buildBuildingMesh(
           x1, y0, zTop, u1, bh,
           x1, y0, zBot, u1, nH,
           x0, y0, zBot, u0, nH,
-          r, g, b, 0.84,
+          style, 0, bh, 0.86,
         );
       }
 
@@ -261,7 +394,7 @@ function buildBuildingMesh(
           x1, y1, zTop, u1, bh,
           x1, y1, zBot, u1, sH,
           x0, y1, zBot, u0, sH,
-          r, g, b, 0.84,
+          style, 0, bh, 0.86,
         );
       }
 
@@ -275,7 +408,7 @@ function buildBuildingMesh(
           x0, y1, zTop, v1, bh,
           x0, y1, zBot, v1, wH,
           x0, y0, zBot, v0, wH,
-          r, g, b, 0.70,
+          style, 0, bh, 0.72,
         );
       }
 
@@ -289,7 +422,7 @@ function buildBuildingMesh(
           x1, y1, zTop, v1, bh,
           x1, y1, zBot, v1, eH,
           x1, y0, zBot, v0, eH,
-          r, g, b, 0.70,
+          style, 0, bh, 0.72,
         );
       }
     }
@@ -300,6 +433,7 @@ function buildBuildingMesh(
 
 export interface VoxelBuildingController {
   layer: CustomLayerInterface;
+  updateAtlas: (customPack: LoadedTexturePack | null) => Promise<void>;
   setVisible: (visible: boolean) => void;
   setWaterDepthEnabled: (enabled: boolean) => void;
   setFlat2D: (flat: boolean) => void;
@@ -311,14 +445,20 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
   let glRef: WebGLRenderingContext | WebGL2RenderingContext | null = null;
   let program: WebGLProgram | null = null;
   let vertexBuffer: WebGLBuffer | null = null;
+  let atlasTex: WebGLTexture | null = null;
 
   let aPosLoc = -1;
-  let aColorLoc = -1;
+  let aMetaLoc = -1;
   let aShadeLoc = -1;
   let aBlockUVLoc = -1;
   let uMatrixLoc: WebGLUniformLocation | null = null;
+  let uAtlasTexLoc: WebGLUniformLocation | null = null;
+  let uTileCountLoc: WebGLUniformLocation | null = null;
   let uOpacityLoc: WebGLUniformLocation | null = null;
-  let uGridStrengthLoc: WebGLUniformLocation | null = null;
+  let uDetailBlendLoc: WebGLUniformLocation | null = null;
+
+  let atlasReady = false;
+  let pendingAtlasData: Uint8Array | null = null;
 
   let visible = true;
   let waterDepthEnabled = true;
@@ -339,6 +479,85 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
 
   const offscreenCanvas = document.createElement('canvas');
   const offscreenCtx = offscreenCanvas.getContext('2d', { willReadFrequently: true });
+
+  const uploadAtlas = (gl: WebGLRenderingContext | WebGL2RenderingContext, data: Uint8Array) => {
+    if (!atlasTex) {
+      atlasTex = gl.createTexture();
+    }
+    if (!atlasTex) return;
+    gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      BUILDING_ATLAS_COUNT * TILE_PX,
+      TILE_PX,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      data,
+    );
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    atlasReady = true;
+  };
+
+  const updateAtlas = async (customPack: LoadedTexturePack | null): Promise<void> => {
+    const atlasWidth = BUILDING_ATLAS_COUNT * TILE_PX;
+    const buffer = new Uint8Array(atlasWidth * TILE_PX * 4);
+
+    await Promise.all(
+      BUILDING_ATLAS_KEYS.map(async (key, tileIdx) => {
+        let imgData: ImageData | null = null;
+        const primaryUrl = customPack?.textures[key] ?? getDefaultBlockTextureUrl(key);
+        try {
+          imgData = await loadBlockImageData(primaryUrl, TILE_PX);
+        } catch {
+          if (customPack?.textures[key]) {
+            try {
+              imgData = await loadBlockImageData(getDefaultBlockTextureUrl(key), TILE_PX);
+            } catch {
+              imgData = null;
+            }
+          }
+        }
+
+        if (!imgData) {
+          const [r, g, b] = ATLAS_FALLBACK_RGB[tileIdx] ?? [160, 160, 160];
+          for (let y = 0; y < TILE_PX; y++) {
+            for (let x = 0; x < TILE_PX; x++) {
+              const dst = (y * atlasWidth + (tileIdx * TILE_PX + x)) * 4;
+              buffer[dst] = r;
+              buffer[dst + 1] = g;
+              buffer[dst + 2] = b;
+              buffer[dst + 3] = 255;
+            }
+          }
+          return;
+        }
+
+        const src = imgData.data;
+        for (let y = 0; y < TILE_PX; y++) {
+          for (let x = 0; x < TILE_PX; x++) {
+            const sIdx = (y * TILE_PX + x) * 4;
+            const dIdx = (y * atlasWidth + (tileIdx * TILE_PX + x)) * 4;
+            buffer[dIdx] = src[sIdx];
+            buffer[dIdx + 1] = src[sIdx + 1];
+            buffer[dIdx + 2] = src[sIdx + 2];
+            buffer[dIdx + 3] = src[sIdx + 3];
+          }
+        }
+      }),
+    );
+
+    if (destroyed) return;
+    pendingAtlasData = buffer;
+    map.triggerRepaint();
+  };
 
   const isViewportInsideGrid = (): boolean => {
     if (!meshActive) return false;
@@ -503,12 +722,14 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       program = linkProgram(gl, BUILDING_VERT_SRC, BUILDING_FRAG_SRC);
       if (program) {
         aPosLoc = gl.getAttribLocation(program, 'a_pos');
-        aColorLoc = gl.getAttribLocation(program, 'a_color');
+        aMetaLoc = gl.getAttribLocation(program, 'a_meta');
         aShadeLoc = gl.getAttribLocation(program, 'a_shade');
         aBlockUVLoc = gl.getAttribLocation(program, 'a_blockUV');
         uMatrixLoc = gl.getUniformLocation(program, 'u_matrix');
+        uAtlasTexLoc = gl.getUniformLocation(program, 'u_atlasTex');
+        uTileCountLoc = gl.getUniformLocation(program, 'u_tileCount');
         uOpacityLoc = gl.getUniformLocation(program, 'u_opacity');
-        uGridStrengthLoc = gl.getUniformLocation(program, 'u_gridStrength');
+        uDetailBlendLoc = gl.getUniformLocation(program, 'u_detailBlend');
       }
 
       vertexBuffer = gl.createBuffer();
@@ -535,6 +756,11 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
         gl.deleteBuffer(vertexBuffer);
         vertexBuffer = null;
       }
+      if (atlasTex) {
+        gl.deleteTexture(atlasTex);
+        atlasTex = null;
+      }
+      atlasReady = false;
       vertexCount = 0;
       glRef = null;
     },
@@ -542,6 +768,10 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     render(gl, options: CustomRenderMethodInput) {
       if (!program || !vertexBuffer) return;
 
+      if (pendingAtlasData) {
+        uploadAtlas(gl, pendingAtlasData);
+        pendingAtlasData = null;
+      }
       if (pendingMesh) {
         gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
         gl.bufferData(gl.ARRAY_BUFFER, pendingMesh, gl.DYNAMIC_DRAW);
@@ -571,7 +801,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       shifted[14] = mainMatrix[2] * x0 + mainMatrix[6] * y0 + mainMatrix[14];
       shifted[15] = mainMatrix[3] * x0 + mainMatrix[7] * y0 + mainMatrix[15];
 
-      const gridStrength = zoom >= 16.0 ? 1.0 : Math.max(0, (zoom - 15.0) / 1.0);
+      const detailBlend = atlasReady && atlasTex ? computeBuildingDetailBlend(zoom) : 0;
 
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
@@ -586,21 +816,28 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
 
       gl.enableVertexAttribArray(aPosLoc);
       gl.vertexAttribPointer(aPosLoc, 3, gl.FLOAT, false, STRIDE_BYTES, 0);
-      gl.enableVertexAttribArray(aColorLoc);
-      gl.vertexAttribPointer(aColorLoc, 3, gl.FLOAT, false, STRIDE_BYTES, 12);
+      gl.enableVertexAttribArray(aMetaLoc);
+      gl.vertexAttribPointer(aMetaLoc, 3, gl.FLOAT, false, STRIDE_BYTES, 12);
       gl.enableVertexAttribArray(aShadeLoc);
       gl.vertexAttribPointer(aShadeLoc, 1, gl.FLOAT, false, STRIDE_BYTES, 24);
       gl.enableVertexAttribArray(aBlockUVLoc);
       gl.vertexAttribPointer(aBlockUVLoc, 2, gl.FLOAT, false, STRIDE_BYTES, 28);
 
       gl.uniformMatrix4fv(uMatrixLoc, false, shifted);
+      gl.uniform1f(uTileCountLoc, BUILDING_ATLAS_COUNT);
       gl.uniform1f(uOpacityLoc, opacity);
-      gl.uniform1f(uGridStrengthLoc, gridStrength);
+      gl.uniform1f(uDetailBlendLoc, detailBlend);
+
+      gl.activeTexture(gl.TEXTURE0);
+      if (atlasTex) {
+        gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+      }
+      gl.uniform1i(uAtlasTexLoc, 0);
 
       gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
 
       gl.disableVertexAttribArray(aPosLoc);
-      gl.disableVertexAttribArray(aColorLoc);
+      gl.disableVertexAttribArray(aMetaLoc);
       gl.disableVertexAttribArray(aShadeLoc);
       gl.disableVertexAttribArray(aBlockUVLoc);
       gl.depthMask(false);
@@ -648,10 +885,11 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       if (glRef) {
         if (program) glRef.deleteProgram(program);
         if (vertexBuffer) glRef.deleteBuffer(vertexBuffer);
+        if (atlasTex) glRef.deleteTexture(atlasTex);
       }
       glRef = null;
     }
   };
 
-  return { layer, setVisible, setWaterDepthEnabled, setFlat2D, invalidate, destroy };
+  return { layer, updateAtlas, setVisible, setWaterDepthEnabled, setFlat2D, invalidate, destroy };
 }

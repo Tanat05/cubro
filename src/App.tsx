@@ -169,6 +169,7 @@ export default function App() {
       if (!map.getLayer(VOXEL_BUILDING_LAYER_ID)) {
         map.addLayer(buildingController.layer, findVoxelBuildingAnchorLayerId(map));
       }
+      void buildingController.updateAtlas(customPackRef.current);
       map.triggerRepaint();
     });
 
@@ -200,13 +201,17 @@ export default function App() {
     };
   }, []);
 
-  // Hot-swap voxel ground atlas immediately when user loads or resets a .jar / .zip pack
+  // Hot-swap voxel ground & building atlases immediately when user loads or resets a .jar / .zip pack
   useEffect(() => {
     const map = mapRef.current;
-    const controller = voxelControllerRef.current;
-    if (!map || !controller || !styleLoadedRef.current) return;
+    const groundCtrl = voxelControllerRef.current;
+    const buildingCtrl = voxelBuildingRef.current;
+    if (!map || !styleLoadedRef.current) return;
     let cancelled = false;
-    void controller.updateAtlas(customPack).then(() => {
+    void Promise.all([
+      groundCtrl?.updateAtlas(customPack) ?? Promise.resolve(),
+      buildingCtrl?.updateAtlas(customPack) ?? Promise.resolve(),
+    ]).then(() => {
       if (!cancelled && mapRef.current === map) {
         map.triggerRepaint();
       }
