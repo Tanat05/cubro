@@ -991,29 +991,43 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
     }
 
     // Optional Minecraft block roads (stamped AFTER water so bridges cross cleanly over rivers)
-    if (blockRoadsEnabled && zoom >= 13 && cellStep <= 8 && map.getLayer(ROAD_QUERY_LAYER_ID)) {
+    if (blockRoadsEnabled && zoom >= 8 && map.getLayer(ROAD_QUERY_LAYER_ID)) {
       const roadFeatures = map.queryRenderedFeatures({ layers: [ROAD_QUERY_LAYER_ID] });
       type RoadFeature = (typeof roadFeatures)[number];
-      const tiers: Array<{ blockId: number; width: number; features: RoadFeature[] }> = [
-        { blockId: ID_DIRT_PATH, width: Math.max(1, Math.round(2 / cellStep)), features: [] },
-        { blockId: ID_COBBLESTONE, width: Math.max(1, Math.round(5 / cellStep)), features: [] },
-        { blockId: ID_GRAY_CONCRETE, width: Math.max(2, Math.round(8 / cellStep)), features: [] },
-        { blockId: ID_ROAD_ASPHALT, width: Math.max(2, Math.round(12 / cellStep)), features: [] },
-      ];
+      const isCloseUp = zoom >= 13 && cellStep <= 8;
+      const tiers: Array<{ blockId: number; width: number; features: RoadFeature[] }> = isCloseUp
+        ? [
+            { blockId: ID_DIRT_PATH, width: Math.max(1, Math.round(2 / cellStep)), features: [] },
+            { blockId: ID_COBBLESTONE, width: Math.max(1, Math.round(5 / cellStep)), features: [] },
+            { blockId: ID_GRAY_CONCRETE, width: Math.max(2, Math.round(8 / cellStep)), features: [] },
+            { blockId: ID_ROAD_ASPHALT, width: Math.max(2, Math.round(12 / cellStep)), features: [] },
+          ]
+        : [
+            { blockId: ID_COBBLESTONE, width: 1, features: [] }, // secondary (zoom >= 11)
+            { blockId: ID_GRAY_CONCRETE, width: 1, features: [] }, // primary / trunk / motorway
+          ];
 
       for (const f of roadFeatures) {
         const geom = f.geometry;
         if (!geom || (geom.type !== 'LineString' && geom.type !== 'MultiLineString')) continue;
         const props = (f.properties ?? {}) as Record<string, unknown>;
         const cls = typeof props.class === 'string' ? props.class : '';
-        if (cls === 'path' || cls === 'footway' || cls === 'pedestrian' || cls === 'track' || cls === 'steps') {
-          tiers[0].features.push(f);
-        } else if (cls === 'minor' || cls === 'service' || cls === 'residential' || cls === 'unclassified') {
-          tiers[1].features.push(f);
-        } else if (cls === 'tertiary' || cls === 'secondary') {
-          tiers[2].features.push(f);
-        } else if (cls === 'primary' || cls === 'trunk' || cls === 'motorway') {
-          tiers[3].features.push(f);
+        if (isCloseUp) {
+          if (cls === 'path' || cls === 'footway' || cls === 'pedestrian' || cls === 'track' || cls === 'steps') {
+            tiers[0].features.push(f);
+          } else if (cls === 'minor' || cls === 'service' || cls === 'residential' || cls === 'unclassified') {
+            tiers[1].features.push(f);
+          } else if (cls === 'tertiary' || cls === 'secondary') {
+            tiers[2].features.push(f);
+          } else if (cls === 'primary' || cls === 'trunk' || cls === 'motorway') {
+            tiers[3].features.push(f);
+          }
+        } else {
+          if (cls === 'secondary' && zoom >= 11) {
+            tiers[0].features.push(f);
+          } else if (cls === 'primary' || cls === 'trunk' || cls === 'motorway') {
+            tiers[1].features.push(f);
+          }
         }
       }
 
