@@ -104,6 +104,7 @@ export default function App() {
   const userHeadingRef = useRef<number>(0);
   const followLocationRef = useRef(false);
   const followPauseUntilRef = useRef(0);
+  const isUserZoomingRef = useRef(false);
   const targetUserCoordsRef = useRef<[number, number] | null>(null);
   const displayUserCoordsRef = useRef<[number, number] | null>(null);
   const targetHeadingRef = useRef<number>(0);
@@ -296,9 +297,44 @@ export default function App() {
         setTrackingLocation(false);
       }
     };
+    const onZoomStart = () => {
+      isUserZoomingRef.current = true;
+      followPauseUntilRef.current = Math.max(followPauseUntilRef.current, performance.now() + 300);
+    };
+    const onZoomEnd = () => {
+      isUserZoomingRef.current = false;
+      followPauseUntilRef.current = Math.max(followPauseUntilRef.current, performance.now() + 120);
+    };
+    const onWheel = () => {
+      followPauseUntilRef.current = Math.max(followPauseUntilRef.current, performance.now() + 320);
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length >= 2) {
+        isUserZoomingRef.current = true;
+        followPauseUntilRef.current = Math.max(followPauseUntilRef.current, performance.now() + 400);
+      }
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length >= 2) {
+        followPauseUntilRef.current = Math.max(followPauseUntilRef.current, performance.now() + 250);
+      }
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        isUserZoomingRef.current = false;
+      }
+    };
+    const canvas = map.getCanvasContainer();
     map.on('move', syncMarkerElevations);
     map.on('zoom', syncMarkerElevations);
     map.on('dragstart', onDragStart);
+    map.on('zoomstart', onZoomStart);
+    map.on('zoomend', onZoomEnd);
+    canvas.addEventListener('wheel', onWheel, { passive: true });
+    canvas.addEventListener('touchstart', onTouchStart, { passive: true });
+    canvas.addEventListener('touchmove', onTouchMove, { passive: true });
+    canvas.addEventListener('touchend', onTouchEnd, { passive: true });
+    canvas.addEventListener('touchcancel', onTouchEnd, { passive: true });
 
     mapRef.current = map;
 
@@ -306,6 +342,13 @@ export default function App() {
       map.off('move', syncMarkerElevations);
       map.off('zoom', syncMarkerElevations);
       map.off('dragstart', onDragStart);
+      map.off('zoomstart', onZoomStart);
+      map.off('zoomend', onZoomEnd);
+      canvas.removeEventListener('wheel', onWheel);
+      canvas.removeEventListener('touchstart', onTouchStart);
+      canvas.removeEventListener('touchmove', onTouchMove);
+      canvas.removeEventListener('touchend', onTouchEnd);
+      canvas.removeEventListener('touchcancel', onTouchEnd);
       if (smoothRafRef.current !== null) {
         window.cancelAnimationFrame(smoothRafRef.current);
         smoothRafRef.current = null;
@@ -423,15 +466,24 @@ export default function App() {
   }, [showToast]);
 
   const handleZoomIn = () => {
-    mapRef.current?.zoomIn({ duration: 220 });
+    const map = mapRef.current;
+    if (!map) return;
+    followPauseUntilRef.current = Math.max(followPauseUntilRef.current, performance.now() + 280);
+    map.zoomIn({ duration: 220 });
   };
 
   const handleZoomOut = () => {
-    mapRef.current?.zoomOut({ duration: 220 });
+    const map = mapRef.current;
+    if (!map) return;
+    followPauseUntilRef.current = Math.max(followPauseUntilRef.current, performance.now() + 280);
+    map.zoomOut({ duration: 220 });
   };
 
   const handleResetNorth = () => {
-    mapRef.current?.easeTo({ bearing: 0, duration: 320 });
+    const map = mapRef.current;
+    if (!map) return;
+    followPauseUntilRef.current = Math.max(followPauseUntilRef.current, performance.now() + 360);
+    map.easeTo({ bearing: 0, duration: 320 });
   };
 
   const handleToggle3D = () => {
@@ -439,6 +491,7 @@ export default function App() {
     const next = !is3D;
     setIs3D(next);
     if (!map) return;
+    followPauseUntilRef.current = Math.max(followPauseUntilRef.current, performance.now() + 480);
     map.stop();
     map.easeTo({
       pitch: next ? DEFAULT_PITCH : 0,
@@ -482,8 +535,21 @@ export default function App() {
           syncMarkerElevations();
         }
 
-        if (followLocationRef.current && now >= followPauseUntilRef.current) {
-          map.jumpTo({ center: displayUserCoordsRef.current });
+        if (
+          followLocationRef.current &&
+          now >= followPauseUntilRef.current &&
+          !isUserZoomingRef.current &&
+          !map.isZooming() &&
+          !map.isRotating() &&
+          !map.isEasing()
+        ) {
+          const curCenter = map.getCenter();
+          if (
+            Math.abs(curCenter.lng - displayUserCoordsRef.current[0]) > 1e-6 ||
+            Math.abs(curCenter.lat - displayUserCoordsRef.current[1]) > 1e-6
+          ) {
+            map.jumpTo({ center: displayUserCoordsRef.current });
+          }
         }
       }
 

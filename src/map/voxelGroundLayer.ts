@@ -211,6 +211,42 @@ vec3 minecraftMapColor(float blockId, float waterDist, float shadowHint, vec2 ce
   return base * shade;
 }
 
+vec3 pixelLiteGroundColor(float blockId, vec2 cellIdx, vec2 gridOrigin) {
+  vec2 worldCell = cellIdx + gridOrigin;
+  // Soft blocky 2-tier pixel noise matching the reference map tiles
+  float n1 = mapCellHash(worldCell);
+  float n2 = mapCellHash(floor(worldCell * 0.5));
+  float n = n1 * 0.55 + n2 * 0.45;
+  float tone = n > 0.68 ? 1.055 : (n < 0.28 ? 0.92 : 0.99);
+
+  // Vibrant pixelated blue-indigo water (#444CE6 range)
+  if (abs(blockId - 2.0) < 0.5) {
+    float wn = mapCellHash(floor(worldCell));
+    vec3 baseW = wn > 0.66
+      ? vec3(0.305, 0.345, 0.900)
+      : (wn < 0.30 ? vec3(0.220, 0.255, 0.785) : vec3(0.263, 0.302, 0.855));
+    return baseW;
+  }
+
+  vec3 base;
+  if (blockId < 0.5) base = vec3(0.376, 0.620, 0.212);       // grass: crisp natural green
+  else if (blockId < 1.5) base = vec3(0.306, 0.533, 0.165);  // oak_leaves: richer park green
+  else if (blockId < 3.5) base = vec3(0.910, 0.855, 0.620);  // sand
+  else if (blockId < 4.5) base = vec3(0.955, 0.960, 0.965);  // snow
+  else if (blockId < 5.5) base = vec3(0.640, 0.640, 0.650);  // dirt_path -> light-mid road gray
+  else if (blockId < 6.5) base = vec3(0.840, 0.840, 0.848);  // stone -> bright pavement gray
+  else if (blockId < 7.5) base = vec3(0.815, 0.815, 0.824);  // cobblestone -> light pavement gray
+  else if (blockId < 10.5) base = vec3(0.865, 0.865, 0.872); // gray_concrete -> clean light gray ground
+  else if (blockId < 11.5) base = vec3(0.580, 0.585, 0.600); // asphalt road -> crisp medium gray
+  else if (blockId < 12.5) base = vec3(0.847, 0.530, 0.275); // red_sand
+  else if (blockId < 13.5) base = vec3(0.690, 0.605, 0.420); // coarse_dirt/savanna
+  else if (blockId < 14.5) base = vec3(0.680, 0.785, 0.985); // packed_ice
+  else if (blockId < 15.5) base = vec3(0.315, 0.545, 0.195); // moss_block
+  else base = vec3(0.455, 0.375, 0.255);                     // podzol
+
+  return clamp(base * tone, 0.0, 1.0);
+}
+
 void main() {
   vec2 cellIdx = floor(v_localBlock / u_cellStep);
   vec2 clampedIdx = clamp(cellIdx, vec2(0.0), u_gridSize - vec2(1.0));
@@ -225,7 +261,9 @@ void main() {
   if (u_passMode >= 0.5 && !isWater) discard;
 
   vec3 rgb;
-  if (u_is2DMap > 0.5) {
+  if (u_is2DMap > 1.5) {
+    rgb = pixelLiteGroundColor(blockId, clampedIdx, u_gridParity);
+  } else if (u_is2DMap > 0.5) {
     rgb = minecraftMapColor(blockId, waterDist, shadowHint, clampedIdx, u_gridParity);
   } else {
     // 3D mode: always world-locked 1m × 1m blocks filtered through Minecraft mip pyramid
@@ -1502,7 +1540,7 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
         gl.uniform1f(gUBlockCountLoc, ATLAS_COUNT);
         gl.uniform1f(gUOpacityLoc, opacity);
         gl.uniform1f(gUPassModeLoc, 0.0);
-        gl.uniform1f(gUIs2DMapLoc, flat2D ? 1.0 : 0.0);
+        gl.uniform1f(gUIs2DMapLoc, flat2D ? (lowQualityMode ? 2.0 : 1.0) : 0.0);
         gl.uniform1f(gUMipLevelLoc, mipLevel);
         gl.uniform2f(
           gUGridParityLoc,
