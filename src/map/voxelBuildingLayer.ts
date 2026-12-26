@@ -200,6 +200,7 @@ function buildBuildingMesh(
   h: number,
   cellStep: number,
   waterDepthEnabled: boolean,
+  flat2D: boolean,
 ): Float32Array {
   const stepM = cellStep / WORLD_BLOCKS;
   const invWorld = 1 / WORLD_BLOCKS;
@@ -217,7 +218,7 @@ function buildBuildingMesh(
       const x1 = (cx + 1) * stepM;
       const y0 = cy * stepM;
       const y1 = (cy + 1) * stepM;
-      const zTop = zBase + bh * invWorld;
+      const zTop = flat2D ? 0.000001 : zBase + bh * invWorld;
 
       const u0 = cx * cellStep;
       const u1 = (cx + 1) * cellStep;
@@ -233,6 +234,8 @@ function buildBuildingMesh(
         x0, y1, zTop, u0, v1,
         r, g, b, 1.0,
       );
+
+      if (flat2D) continue;
 
       // North face (neighbor cy - 1)
       const nH = cy > 0 ? heightGrid[rowOff - w + cx] : 0;
@@ -299,6 +302,7 @@ export interface VoxelBuildingController {
   layer: CustomLayerInterface;
   setVisible: (visible: boolean) => void;
   setWaterDepthEnabled: (enabled: boolean) => void;
+  setFlat2D: (flat: boolean) => void;
   invalidate: () => void;
   destroy: () => void;
 }
@@ -318,6 +322,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
 
   let visible = true;
   let waterDepthEnabled = true;
+  let flat2D = false;
 
   let meshActive = false;
   let gridMinBx = 0;
@@ -450,7 +455,7 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
       }
     }
 
-    const mesh = buildBuildingMesh(heightGrid, w, h, cellStep, waterDepthEnabled);
+    const mesh = buildBuildingMesh(heightGrid, w, h, cellStep, waterDepthEnabled, flat2D);
 
     gridMinBx = minBx;
     gridMinBy = minBy;
@@ -616,6 +621,13 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     map.triggerRepaint();
   };
 
+  const setFlat2D = (next: boolean): void => {
+    if (flat2D === next) return;
+    flat2D = next;
+    scheduleRebuild(0);
+    map.triggerRepaint();
+  };
+
   const invalidate = (): void => {
     scheduleRebuild(0);
   };
@@ -641,5 +653,5 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
     }
   };
 
-  return { layer, setVisible, setWaterDepthEnabled, invalidate, destroy };
+  return { layer, setVisible, setWaterDepthEnabled, setFlat2D, invalidate, destroy };
 }

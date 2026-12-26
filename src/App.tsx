@@ -59,6 +59,8 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [is3D, setIs3D] = useState(true);
+  const is3DRef = useRef(true);
+  is3DRef.current = is3D;
   const [bearing, setBearing] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -149,7 +151,7 @@ export default function App() {
 
       voxelControllerRef.current?.destroy();
       const controller = createVoxelGroundLayer(map);
-      controller.setWaterDepthEnabled(settingsRef.current.waterDepth3D);
+      controller.setWaterDepthEnabled(settingsRef.current.waterDepth3D && is3DRef.current);
       voxelControllerRef.current = controller;
 
       if (!map.getLayer(VOXEL_GROUND_LAYER_ID)) {
@@ -160,7 +162,8 @@ export default function App() {
       voxelBuildingRef.current?.destroy();
       const buildingController = createVoxelBuildingLayer(map);
       buildingController.setVisible(settingsRef.current.showBuildings);
-      buildingController.setWaterDepthEnabled(settingsRef.current.waterDepth3D);
+      buildingController.setFlat2D(!is3DRef.current);
+      buildingController.setWaterDepthEnabled(settingsRef.current.waterDepth3D && is3DRef.current);
       voxelBuildingRef.current = buildingController;
 
       if (!map.getLayer(VOXEL_BUILDING_LAYER_ID)) {
@@ -171,6 +174,10 @@ export default function App() {
 
     map.on('rotate', () => {
       setBearing(map.getBearing());
+    });
+
+    map.on('pitch', () => {
+      setIs3D(map.getPitch() > 5);
     });
 
     mapRef.current = map;
@@ -209,16 +216,18 @@ export default function App() {
     };
   }, [customPack]);
 
-  // Apply and persist map settings live
+  // Apply and persist map settings live (also synced with 2D/3D camera mode)
   useEffect(() => {
     saveMapSettings(settings);
     const map = mapRef.current;
     if (!map || !styleLoadedRef.current) return;
     applyMapVisibilitySettings(map, settings);
-    voxelControllerRef.current?.setWaterDepthEnabled(settings.waterDepth3D);
+    const depthActive = settings.waterDepth3D && is3D;
+    voxelControllerRef.current?.setWaterDepthEnabled(depthActive);
     voxelBuildingRef.current?.setVisible(settings.showBuildings);
-    voxelBuildingRef.current?.setWaterDepthEnabled(settings.waterDepth3D);
-  }, [settings]);
+    voxelBuildingRef.current?.setFlat2D(!is3D);
+    voxelBuildingRef.current?.setWaterDepthEnabled(depthActive);
+  }, [is3D, settings]);
 
   const toggleSetting = useCallback((key: keyof MapSettings) => {
     setSettings((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -265,10 +274,16 @@ export default function App() {
   };
 
   const handleToggle3D = () => {
-    setIs3D((prev) => {
-      const next = !prev;
-      mapRef.current?.easeTo({ pitch: next ? DEFAULT_PITCH : 0, duration: 420 });
-      return next;
+    const map = mapRef.current;
+    const next = !is3D;
+    setIs3D(next);
+    if (!map) return;
+    map.stop();
+    map.easeTo({
+      pitch: next ? DEFAULT_PITCH : 0,
+      bearing: next ? map.getBearing() : 0,
+      duration: 420,
+      essential: true,
     });
   };
 
