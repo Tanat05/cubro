@@ -79,21 +79,23 @@ export function applyMapVisibilitySettings(map: MapLibreMap, settings: MapSettin
     let visible: boolean | null = null;
 
     if (
-      srcLayer === 'place' ||
-      srcLayer === 'water_name' ||
-      (isSymbol && /(place|city|town|village|country|state|water_name|continent|hamlet|suburb)/i.test(layer.id))
-    ) {
-      visible = settings.showPlaceLabels;
-    } else if (
       srcLayer === 'transportation_name' ||
       (isSymbol && /(road.*label|highway.*name|shield|street.*name|bridge.*label)/i.test(layer.id))
     ) {
       visible = settings.showRoadLabels;
     } else if (srcLayer === 'poi' || (isSymbol && /poi/i.test(layer.id))) {
       visible = settings.showPoiLabels;
-    } else if (srcLayer === 'building' || /building/i.test(layer.id)) {
+    } else if (srcLayer === 'building' || (!isSymbol && /building/i.test(layer.id))) {
       // Built-in smooth diagonal buildings are replaced by cubro-voxel-buildings
       visible = false;
+    } else if (
+      srcLayer === 'place' ||
+      srcLayer === 'water_name' ||
+      (isSymbol && srcLayer === 'waterway') ||
+      isSymbol
+    ) {
+      // Catch-all ensures river/waterway names, mountain peaks, parks, airports, etc. also toggle off
+      visible = settings.showPlaceLabels;
     }
 
     if (visible !== null) {
