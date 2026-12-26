@@ -20,6 +20,7 @@ import {
   sampleElevationBlocks,
 } from './terrainElevation';
 import { stampLandmarksIntoGrid } from './landmarks';
+import { applyArnisBuildingModeling } from './arnisBuildings';
 
 export const VOXEL_BUILDING_LAYER_ID = 'cubro-voxel-buildings';
 
@@ -716,6 +717,11 @@ export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingControl
 
     // Stamp dedicated 3D voxel world landmarks (overwriting base polygons at landmark footprints)
     stampLandmarksIntoGrid(heightGrid, styleGrid, minBx, minBy, w, h, cellStep, WORLD_BLOCKS);
+
+    // Apply Arnis-inspired procedural roofs, parapets, rooftop penthouses, and setbacks in 3D mode
+    if (!flat2D) {
+      applyArnisBuildingModeling(heightGrid, styleGrid, minBx, minBy, w, h, cellStep);
+    }
 
     let elevGrid: Uint8Array | null = null;
     if (!flat2D && terrainElevationEnabled && zoom >= 13.5) {
