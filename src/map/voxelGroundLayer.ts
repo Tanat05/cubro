@@ -43,6 +43,11 @@ const ID_GRAY_CONCRETE = 8;
 const ATLAS_GRASS_SIDE = 9;
 const ATLAS_DIRT_PATH_SIDE = 10;
 const ID_ROAD_ASPHALT = 11;
+const ID_RED_SAND = 12;
+const ID_COARSE_DIRT = 13;
+const ID_PACKED_ICE = 14;
+const ID_MOSS_BLOCK = 15;
+const ID_PODZOL = 16;
 
 const ATLAS_KEYS: readonly BlockKey[] = [
   'grass_block_top', // 0
@@ -57,6 +62,11 @@ const ATLAS_KEYS: readonly BlockKey[] = [
   'grass_block_side', // 9
   'dirt_path_side', // 10
   'black_concrete', // 11
+  'red_sand', // 12
+  'coarse_dirt', // 13
+  'packed_ice', // 14
+  'moss_block', // 15
+  'podzol_top', // 16
 ];
 
 const ATLAS_COUNT = ATLAS_KEYS.length;
@@ -75,6 +85,11 @@ const ATLAS_FALLBACK_RGB: readonly (readonly [number, number, number])[] = [
   [134, 96, 67], // grass_block_side
   [134, 96, 67], // dirt_path_side
   [34, 36, 42], // black_concrete
+  [191, 103, 33], // red_sand
+  [134, 96, 67], // coarse_dirt
+  [141, 180, 250], // packed_ice
+  [89, 119, 45], // moss_block
+  [92, 65, 36], // podzol_top
 ];
 
 /** Side texture index in ATLAS_KEYS for vertical shoreline walls. */
@@ -91,6 +106,11 @@ const SIDE_TILE_FOR_BLOCK: readonly number[] = [
   ATLAS_GRASS_SIDE, // 9
   ATLAS_DIRT_PATH_SIDE, // 10
   ID_ROAD_ASPHALT, // 11: black_concrete
+  ID_RED_SAND, // 12: red_sand
+  ID_COARSE_DIRT, // 13: coarse_dirt
+  ID_PACKED_ICE, // 14: packed_ice
+  ID_MOSS_BLOCK, // 15: moss_block
+  ID_PODZOL, // 16: podzol_top
 ];
 
 const GROUND_VERT_SRC = `
@@ -164,7 +184,12 @@ vec3 minecraftMapColor(float blockId, float waterDist, float shadowHint, vec2 ce
   else if (blockId < 6.5) base = vec3(0.439, 0.439, 0.439); // stone #707070
   else if (blockId < 7.5) base = vec3(0.392, 0.392, 0.392); // cobblestone #646464
   else if (blockId < 10.5) base = vec3(0.298, 0.298, 0.298); // gray_concrete #4c4c4c
-  else base = vec3(0.180, 0.190, 0.220);                    // black_concrete asphalt road
+  else if (blockId < 11.5) base = vec3(0.180, 0.190, 0.220); // black_concrete asphalt road
+  else if (blockId < 12.5) base = vec3(0.847, 0.498, 0.200); // red_sand #d87f33 (Australia/US SW)
+  else if (blockId < 13.5) base = vec3(0.592, 0.482, 0.290); // coarse_dirt/savanna #977b4a
+  else if (blockId < 14.5) base = vec3(0.627, 0.627, 1.000); // packed_ice #a0a0ff
+  else if (blockId < 15.5) base = vec3(0.298, 0.498, 0.200); // moss_block #4c7f33 (rainforest)
+  else base = vec3(0.416, 0.322, 0.188);                    // podzol #6a5230 (taiga)
 
   // Authentic Minecraft 3-level map relief shading (180/255, 220/255, 255/255)
   float nFine = mapCellHash(worldCell);
@@ -327,6 +352,46 @@ function lngLatToBlock(lng: number, lat: number): [number, number] {
   const latRad = (clampedLat * Math.PI) / 180;
   const y = 0.5 - Math.log(Math.tan(Math.PI / 4 + latRad / 2)) / (2 * Math.PI);
   return [x * WORLD_BLOCKS, y * WORLD_BLOCKS];
+}
+
+function blockToLngLat(bx: number, by: number): [number, number] {
+  const lng = (bx / WORLD_BLOCKS) * 360 - 180;
+  const n = Math.PI - (2 * Math.PI * by) / WORLD_BLOCKS;
+  const lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  return [lng, lat];
+}
+
+function pickDefaultBiomeBlock(lng: number, lat: number): number {
+  // Polar ice / snow caps & Greenland / Antarctica
+  if (lat > 74 || lat < -72) return ID_PACKED_ICE;
+  if (lat > 66 || lat < -62 || (lat > 60 && lng > -58 && lng < -15)) return ID_SNOW;
+
+  // Sahara & North Africa desert
+  if (lat >= 15 && lat <= 33 && lng >= -17 && lng <= 35) return ID_SAND;
+  // Arabian Peninsula & Middle East desert
+  if (lat >= 12 && lat <= 33 && lng > 35 && lng <= 60) return ID_SAND;
+  // Gobi / Taklamakan / Central Asia desert
+  if (lat >= 36 && lat <= 46 && lng >= 55 && lng <= 108) return ID_SAND;
+  // Atacama desert
+  if (lat >= -28 && lat <= -16 && lng >= -72 && lng <= -67) return ID_SAND;
+
+  // Australian Outback & US Southwest red desert
+  if (lat >= -31 && lat <= -18 && lng >= 114 && lng <= 142) return ID_RED_SAND;
+  if (lat >= 24 && lat <= 37 && lng >= -118 && lng <= -103) return ID_RED_SAND;
+
+  // Sub-Saharan Sahel / East & Southern African Savanna
+  if (lat >= 5 && lat < 15 && lng >= -17 && lng <= 45) return ID_COARSE_DIRT;
+  if (lat >= -28 && lat <= -10 && lng >= 12 && lng <= 38) return ID_COARSE_DIRT;
+
+  // Tropical rainforests (Amazon, Congo, SE Asia)
+  if (lat >= -10 && lat <= 5 && lng >= -75 && lng <= -48) return ID_MOSS_BLOCK;
+  if (lat >= -5 && lat <= 5 && lng >= 10 && lng <= 30) return ID_MOSS_BLOCK;
+  if (lat >= -8 && lat <= 8 && lng >= 95 && lng <= 140) return ID_MOSS_BLOCK;
+
+  // Boreal taiga
+  if (lat >= 56 && lat <= 66) return ID_PODZOL;
+
+  return ID_GRASS;
 }
 
 function pickCellStep(zoom: number, is2D: boolean): number {
@@ -879,7 +944,24 @@ export function createVoxelGroundLayer(map: MapLibreMap): VoxelGroundController 
 
     offscreenCtx.imageSmoothingEnabled = false;
     const gridIds = new Uint8Array(w * h);
-    gridIds.fill(ID_GRASS);
+    // Fast geographic biome base fill (coarse 4×4 sampling on huge grids for 60+ FPS)
+    const sampleStride = w > 384 || h > 384 ? 4 : 1;
+    for (let cy = 0; cy < h; cy += sampleStride) {
+      const by = minBy + (cy + sampleStride * 0.5) * cellStep;
+      const maxY = Math.min(h, cy + sampleStride);
+      for (let cx = 0; cx < w; cx += sampleStride) {
+        const bx = minBx + (cx + sampleStride * 0.5) * cellStep;
+        const [lng, lat] = blockToLngLat(bx, by);
+        const biomeId = pickDefaultBiomeBlock(lng, lat);
+        const maxX = Math.min(w, cx + sampleStride);
+        for (let yy = cy; yy < maxY; yy++) {
+          const rowOff = yy * w;
+          for (let xx = cx; xx < maxX; xx++) {
+            gridIds[rowOff + xx] = biomeId;
+          }
+        }
+      }
+    }
 
     // Per-block alpha mask stamping: zero RGB anti-aliasing bleed between block types
     const stampMask = (blockId: number, drawFn: (ctx: CanvasRenderingContext2D) => void) => {

@@ -26,6 +26,18 @@ export const BLOCK_KEYS = [
   'black_concrete',
   'white_concrete',
   'snow',
+  'red_sand',
+  'sandstone_top',
+  'packed_ice',
+  'podzol_top',
+  'moss_block',
+  'coarse_dirt',
+  'smooth_stone',
+  'quartz_block_top',
+  'dark_oak_planks',
+  'copper_block',
+  'red_terracotta',
+  'deepslate_bricks',
 ] as const;
 
 export type BlockKey = (typeof BLOCK_KEYS)[number];
