@@ -223,6 +223,23 @@ export function findVoxelGroundAnchorLayerId(map: MapLibreMap): string | undefin
   return findWaterAnchorLayerId(map);
 }
 
+export const BUILDING_QUERY_LAYER_ID = 'cubro-building-query';
+
+/**
+ * Finds the first non-`cubro-` symbol layer so 3D voxel buildings render
+ * above ground and roads while remaining below place/road labels.
+ */
+export function findVoxelBuildingAnchorLayerId(map: MapLibreMap): string | undefined {
+  const layers = map.getStyle()?.layers ?? [];
+  for (const layer of layers) {
+    if (layer.id.startsWith('cubro-')) continue;
+    if (layer.type === 'symbol') {
+      return layer.id;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Adds biome-color ground fallback layers that also serve as queryable vector
  * sources for the world-locked 1m × 1m voxel ground custom layer.
@@ -357,5 +374,20 @@ export function applyGroundBlockLayers(map: MapLibreMap): void {
       },
     },
     waterBeforeId,
+  );
+
+  // 7. Near-invisible queryable building footprint source for cubro-voxel-buildings
+  ensureLayer(
+    {
+      id: BUILDING_QUERY_LAYER_ID,
+      type: 'fill',
+      source: sourceId,
+      'source-layer': 'building',
+      paint: {
+        'fill-color': '#000000',
+        'fill-opacity': 0.001,
+      },
+    },
+    findVoxelGroundAnchorLayerId(map),
   );
 }

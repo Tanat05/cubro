@@ -11,6 +11,7 @@ import {
 } from './textures/texturePackStore';
 import {
   applyGroundBlockLayers,
+  findVoxelBuildingAnchorLayerId,
   findVoxelGroundAnchorLayerId,
 } from './map/groundTextures';
 import {
@@ -18,6 +19,11 @@ import {
   VOXEL_GROUND_LAYER_ID,
   type VoxelGroundController,
 } from './map/voxelGroundLayer';
+import {
+  createVoxelBuildingLayer,
+  VOXEL_BUILDING_LAYER_ID,
+  type VoxelBuildingController,
+} from './map/voxelBuildingLayer';
 import {
   applyMapVisibilitySettings,
   clearRouteOnMap,
@@ -45,6 +51,7 @@ export default function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const voxelControllerRef = useRef<VoxelGroundController | null>(null);
+  const voxelBuildingRef = useRef<VoxelBuildingController | null>(null);
   const styleLoadedRef = useRef(false);
   const userMarkerRef = useRef<Marker | null>(null);
   const searchMarkerRef = useRef<Marker | null>(null);
@@ -149,6 +156,16 @@ export default function App() {
         map.addLayer(controller.layer, findVoxelGroundAnchorLayerId(map));
       }
       void controller.updateAtlas(customPackRef.current);
+
+      voxelBuildingRef.current?.destroy();
+      const buildingController = createVoxelBuildingLayer(map);
+      buildingController.setVisible(settingsRef.current.showBuildings);
+      buildingController.setWaterDepthEnabled(settingsRef.current.waterDepth3D);
+      voxelBuildingRef.current = buildingController;
+
+      if (!map.getLayer(VOXEL_BUILDING_LAYER_ID)) {
+        map.addLayer(buildingController.layer, findVoxelBuildingAnchorLayerId(map));
+      }
       map.triggerRepaint();
     });
 
@@ -163,6 +180,8 @@ export default function App() {
         window.clearTimeout(toastTimerRef.current);
       }
       styleLoadedRef.current = false;
+      voxelBuildingRef.current?.destroy();
+      voxelBuildingRef.current = null;
       voxelControllerRef.current?.destroy();
       voxelControllerRef.current = null;
       userMarkerRef.current?.remove();
@@ -197,6 +216,8 @@ export default function App() {
     if (!map || !styleLoadedRef.current) return;
     applyMapVisibilitySettings(map, settings);
     voxelControllerRef.current?.setWaterDepthEnabled(settings.waterDepth3D);
+    voxelBuildingRef.current?.setVisible(settings.showBuildings);
+    voxelBuildingRef.current?.setWaterDepthEnabled(settings.waterDepth3D);
   }, [settings]);
 
   const toggleSetting = useCallback((key: keyof MapSettings) => {

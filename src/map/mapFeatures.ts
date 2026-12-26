@@ -64,7 +64,8 @@ export function applyMapVisibilitySettings(map: MapLibreMap, settings: MapSettin
     if (
       layer.id.startsWith('cubro-ground-') ||
       layer.id.startsWith('cubro-voxel-') ||
-      layer.id.startsWith('cubro-route-')
+      layer.id.startsWith('cubro-route-') ||
+      layer.id === 'cubro-building-query'
     ) {
       continue;
     }
@@ -91,7 +92,8 @@ export function applyMapVisibilitySettings(map: MapLibreMap, settings: MapSettin
     } else if (srcLayer === 'poi' || (isSymbol && /poi/i.test(layer.id))) {
       visible = settings.showPoiLabels;
     } else if (srcLayer === 'building' || /building/i.test(layer.id)) {
-      visible = settings.showBuildings;
+      // Built-in smooth diagonal buildings are replaced by cubro-voxel-buildings
+      visible = false;
     }
 
     if (visible !== null) {

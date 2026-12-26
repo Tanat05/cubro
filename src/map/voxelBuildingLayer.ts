@@ -1,0 +1,645 @@
+import type {
+  CustomLayerInterface,
+  CustomRenderMethodInput,
+  Map as MapLibreMap,
+} from 'maplibre-gl';
+import { BUILDING_QUERY_LAYER_ID } from './groundTextures';
+
+export const VOXEL_BUILDING_LAYER_ID = 'cubro-voxel-buildings';
+
+/**
+ * 2^25 blocks across Web Mercator [0, 1] — exact same 1m × 1m world grid
+ * as `voxelGroundLayer.ts` so buildings align perfectly with ground blocks.
+ */
+const WORLD_BLOCKS = 33554432;
+const MAX_GRID_DIM = 512;
+const MIN_BUILDING_ZOOM = 14.5;
+const FADE_END_ZOOM = 15.1;
+
+const FLOATS_PER_VERTEX = 9; // x, y, z, r, g, b, shade, bx, by
+const STRIDE_BYTES = FLOATS_PER_VERTEX * 4;
+
+const BUILDING_VERT_SRC = `
+attribute vec3 a_pos;
+attribute vec3 a_color;
+attribute float a_shade;
+attribute vec2 a_blockUV;
+uniform mat4 u_matrix;
+varying vec3 v_color;
+varying float v_shade;
+varying vec2 v_blockUV;
+
+void main() {
+  gl_Position = u_matrix * vec4(a_pos, 1.0);
+  v_color = a_color;
+  v_shade = a_shade;
+  v_blockUV = a_blockUV;
+}
+`;
+
+const BUILDING_FRAG_SRC = `
+precision highp float;
+uniform float u_opacity;
+uniform float u_gridStrength;
+varying vec3 v_color;
+varying float v_shade;
+varying vec2 v_blockUV;
+
+void main() {
+  vec2 f = fract(v_blockUV);
+  float edge = min(min(f.x, f.y), min(1.0 - f.x, 1.0 - f.y));
+  float gridLine = edge < 0.055 ? (1.0 - 0.075 * u_gridStrength) : 1.0;
+
+  vec3 rgb = v_color * v_shade * gridLine;
+  gl_FragColor = vec4(rgb * u_opacity, u_opacity);
+}
+`;
+
+function compileShader(
+  gl: WebGLRenderingContext | WebGL2RenderingContext,
+  type: number,
+  source: string,
+): WebGLShader | null {
+  const shader = gl.createShader(type);
+  if (!shader) return null;
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    gl.deleteShader(shader);
+    return null;
+  }
+  return shader;
+}
+
+function linkProgram(
+  gl: WebGLRenderingContext | WebGL2RenderingContext,
+  vertSrc: string,
+  fragSrc: string,
+): WebGLProgram | null {
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+  if (!vs || !fs) {
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    return null;
+  }
+  const prog = gl.createProgram();
+  if (!prog) {
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return null;
+  }
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    gl.deleteProgram(prog);
+    return null;
+  }
+  return prog;
+}
+
+function lngLatToBlock(lng: number, lat: number): [number, number] {
+  const clampedLat = Math.max(-85, Math.min(85, lat));
+  const x = (lng + 180) / 360;
+  const latRad = (clampedLat * Math.PI) / 180;
+  const y = 0.5 - Math.log(Math.tan(Math.PI / 4 + latRad / 2)) / (2 * Math.PI);
+  return [x * WORLD_BLOCKS, y * WORLD_BLOCKS];
+}
+
+function pickBuildingColor(heightBlocks: number): readonly [number, number, number] {
+  if (heightBlocks <= 8) return [0.90, 0.89, 0.85]; // warm light stone
+  if (heightBlocks <= 20) return [0.83, 0.85, 0.87]; // clean concrete
+  if (heightBlocks <= 40) return [0.74, 0.77, 0.82]; // cool slate
+  return [0.64, 0.70, 0.78]; // skyscraper steel-blue
+}
+
+function computeBuildingOpacity(zoom: number): number {
+  if (zoom <= MIN_BUILDING_ZOOM) return 0;
+  if (zoom >= FADE_END_ZOOM) return 1;
+  return (zoom - MIN_BUILDING_ZOOM) / (FADE_END_ZOOM - MIN_BUILDING_ZOOM);
+}
+
+function extractBuildingHeight(props: Record<string, unknown>): number {
+  let raw = Number(props.render_height ?? props.height);
+  if (!Number.isFinite(raw) || raw <= 0) {
+    const levels = Number(props.levels ?? props['building:levels']);
+    raw = Number.isFinite(levels) && levels > 0 ? levels * 3.5 : 10;
+  }
+  return Math.max(3, Math.min(80, Math.round(raw)));
+}
+
+function drawPolygonCoords(
+  ctx: CanvasRenderingContext2D,
+  rings: number[][][],
+  minBx: number,
+  minBy: number,
+  cellStep: number,
+): void {
+  ctx.beginPath();
+  for (let r = 0; r < rings.length; r++) {
+    const ring = rings[r];
+    if (!ring || ring.length < 3) continue;
+    for (let i = 0; i < ring.length; i++) {
+      const [bx, by] = lngLatToBlock(ring[i][0], ring[i][1]);
+      const px = (bx - minBx) / cellStep;
+      const py = (by - minBy) / cellStep;
+      if (i === 0) {
+        ctx.moveTo(px, py);
+      } else {
+        ctx.lineTo(px, py);
+      }
+    }
+    ctx.closePath();
+  }
+  ctx.fill('evenodd');
+}
+
+function pushQuad(
+  out: number[],
+  ax: number,
+  ay: number,
+  az: number,
+  au: number,
+  av: number,
+  bx: number,
+  by: number,
+  bz: number,
+  bu: number,
+  bv: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  cu: number,
+  cv: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  du: number,
+  dv: number,
+  r: number,
+  g: number,
+  b: number,
+  shade: number,
+): void {
+  // Triangle 1: a, b, c
+  out.push(ax, ay, az, r, g, b, shade, au, av);
+  out.push(bx, by, bz, r, g, b, shade, bu, bv);
+  out.push(cx, cy, cz, r, g, b, shade, cu, cv);
+  // Triangle 2: a, c, d
+  out.push(ax, ay, az, r, g, b, shade, au, av);
+  out.push(cx, cy, cz, r, g, b, shade, cu, cv);
+  out.push(dx, dy, dz, r, g, b, shade, du, dv);
+}
+
+function buildBuildingMesh(
+  heightGrid: Uint8Array,
+  w: number,
+  h: number,
+  cellStep: number,
+  waterDepthEnabled: boolean,
+): Float32Array {
+  const stepM = cellStep / WORLD_BLOCKS;
+  const invWorld = 1 / WORLD_BLOCKS;
+  const zBase = waterDepthEnabled ? invWorld : 0;
+  const out: number[] = [];
+
+  for (let cy = 0; cy < h; cy++) {
+    const rowOff = cy * w;
+    for (let cx = 0; cx < w; cx++) {
+      const bh = heightGrid[rowOff + cx];
+      if (bh === 0) continue;
+
+      const [r, g, b] = pickBuildingColor(bh);
+      const x0 = cx * stepM;
+      const x1 = (cx + 1) * stepM;
+      const y0 = cy * stepM;
+      const y1 = (cy + 1) * stepM;
+      const zTop = zBase + bh * invWorld;
+
+      const u0 = cx * cellStep;
+      const u1 = (cx + 1) * cellStep;
+      const v0 = cy * cellStep;
+      const v1 = (cy + 1) * cellStep;
+
+      // Top roof face (brightest)
+      pushQuad(
+        out,
+        x0, y0, zTop, u0, v0,
+        x1, y0, zTop, u1, v0,
+        x1, y1, zTop, u1, v1,
+        x0, y1, zTop, u0, v1,
+        r, g, b, 1.0,
+      );
+
+      // North face (neighbor cy - 1)
+      const nH = cy > 0 ? heightGrid[rowOff - w + cx] : 0;
+      if (bh > nH) {
+        const zBot = zBase + nH * invWorld;
+        pushQuad(
+          out,
+          x0, y0, zTop, u0, bh,
+          x1, y0, zTop, u1, bh,
+          x1, y0, zBot, u1, nH,
+          x0, y0, zBot, u0, nH,
+          r, g, b, 0.84,
+        );
+      }
+
+      // South face (neighbor cy + 1)
+      const sH = cy + 1 < h ? heightGrid[rowOff + w + cx] : 0;
+      if (bh > sH) {
+        const zBot = zBase + sH * invWorld;
+        pushQuad(
+          out,
+          x0, y1, zTop, u0, bh,
+          x1, y1, zTop, u1, bh,
+          x1, y1, zBot, u1, sH,
+          x0, y1, zBot, u0, sH,
+          r, g, b, 0.84,
+        );
+      }
+
+      // West face (neighbor cx - 1)
+      const wH = cx > 0 ? heightGrid[rowOff + cx - 1] : 0;
+      if (bh > wH) {
+        const zBot = zBase + wH * invWorld;
+        pushQuad(
+          out,
+          x0, y0, zTop, v0, bh,
+          x0, y1, zTop, v1, bh,
+          x0, y1, zBot, v1, wH,
+          x0, y0, zBot, v0, wH,
+          r, g, b, 0.70,
+        );
+      }
+
+      // East face (neighbor cx + 1)
+      const eH = cx + 1 < w ? heightGrid[rowOff + cx + 1] : 0;
+      if (bh > eH) {
+        const zBot = zBase + eH * invWorld;
+        pushQuad(
+          out,
+          x1, y0, zTop, v0, bh,
+          x1, y1, zTop, v1, bh,
+          x1, y1, zBot, v1, eH,
+          x1, y0, zBot, v0, eH,
+          r, g, b, 0.70,
+        );
+      }
+    }
+  }
+
+  return new Float32Array(out);
+}
+
+export interface VoxelBuildingController {
+  layer: CustomLayerInterface;
+  setVisible: (visible: boolean) => void;
+  setWaterDepthEnabled: (enabled: boolean) => void;
+  invalidate: () => void;
+  destroy: () => void;
+}
+
+export function createVoxelBuildingLayer(map: MapLibreMap): VoxelBuildingController {
+  let glRef: WebGLRenderingContext | WebGL2RenderingContext | null = null;
+  let program: WebGLProgram | null = null;
+  let vertexBuffer: WebGLBuffer | null = null;
+
+  let aPosLoc = -1;
+  let aColorLoc = -1;
+  let aShadeLoc = -1;
+  let aBlockUVLoc = -1;
+  let uMatrixLoc: WebGLUniformLocation | null = null;
+  let uOpacityLoc: WebGLUniformLocation | null = null;
+  let uGridStrengthLoc: WebGLUniformLocation | null = null;
+
+  let visible = true;
+  let waterDepthEnabled = true;
+
+  let meshActive = false;
+  let gridMinBx = 0;
+  let gridMinBy = 0;
+  let gridW = 0;
+  let gridH = 0;
+  let gridCellStep = 1;
+  let gridBaseStep = 1;
+  let vertexCount = 0;
+  let pendingMesh: Float32Array | null = null;
+
+  let rebuildTimer: number | null = null;
+  let destroyed = false;
+
+  const offscreenCanvas = document.createElement('canvas');
+  const offscreenCtx = offscreenCanvas.getContext('2d', { willReadFrequently: true });
+
+  const isViewportInsideGrid = (): boolean => {
+    if (!meshActive) return false;
+    const zoom = map.getZoom();
+    if (zoom < MIN_BUILDING_ZOOM) return false;
+    const desiredStep = zoom >= 15.6 ? 1 : 2;
+    if (desiredStep !== gridBaseStep) return false;
+
+    const bounds = map.getBounds();
+    const [bx0, by0] = lngLatToBlock(bounds.getWest(), bounds.getNorth());
+    const [bx1, by1] = lngLatToBlock(bounds.getEast(), bounds.getSouth());
+    const maxBx = gridMinBx + gridW * gridCellStep;
+    const maxBy = gridMinBy + gridH * gridCellStep;
+    return bx0 >= gridMinBx && bx1 <= maxBx && by0 >= gridMinBy && by1 <= maxBy;
+  };
+
+  const rebuildGrid = (): void => {
+    if (destroyed || !offscreenCtx) return;
+
+    const zoom = map.getZoom();
+    if (!visible || zoom < MIN_BUILDING_ZOOM) {
+      meshActive = false;
+      vertexCount = 0;
+      pendingMesh = null;
+      map.triggerRepaint();
+      return;
+    }
+
+    if (!map.getLayer(BUILDING_QUERY_LAYER_ID)) {
+      return;
+    }
+
+    const baseStep = zoom >= 15.6 ? 1 : 2;
+    let cellStep = baseStep;
+
+    const bounds = map.getBounds();
+    const [viewMinBx, viewMinBy] = lngLatToBlock(bounds.getWest(), bounds.getNorth());
+    const [viewMaxBx, viewMaxBy] = lngLatToBlock(bounds.getEast(), bounds.getSouth());
+
+    const padX = Math.max(cellStep * 8, (viewMaxBx - viewMinBx) * 0.25);
+    const padY = Math.max(cellStep * 8, (viewMaxBy - viewMinBy) * 0.25);
+
+    const rawMinBx = Math.max(0, viewMinBx - padX);
+    const rawMinBy = Math.max(0, viewMinBy - padY);
+    const rawMaxBx = Math.min(WORLD_BLOCKS, viewMaxBx + padX);
+    const rawMaxBy = Math.min(WORLD_BLOCKS, viewMaxBy + padY);
+
+    const maxCellStep = 16;
+    while (
+      cellStep < maxCellStep &&
+      (Math.ceil((rawMaxBx - rawMinBx) / cellStep) > MAX_GRID_DIM ||
+        Math.ceil((rawMaxBy - rawMinBy) / cellStep) > MAX_GRID_DIM)
+    ) {
+      cellStep *= 2;
+    }
+
+    const minBx = Math.max(0, Math.floor(rawMinBx / cellStep) * cellStep);
+    const minBy = Math.max(0, Math.floor(rawMinBy / cellStep) * cellStep);
+    const maxBx = Math.min(WORLD_BLOCKS, Math.ceil(rawMaxBx / cellStep) * cellStep);
+    const maxBy = Math.min(WORLD_BLOCKS, Math.ceil(rawMaxBy / cellStep) * cellStep);
+
+    const w = Math.max(1, Math.min(MAX_GRID_DIM, Math.round((maxBx - minBx) / cellStep)));
+    const h = Math.max(1, Math.min(MAX_GRID_DIM, Math.round((maxBy - minBy) / cellStep)));
+
+    if (offscreenCanvas.width !== w || offscreenCanvas.height !== h) {
+      offscreenCanvas.width = w;
+      offscreenCanvas.height = h;
+    }
+
+    const features = map.queryRenderedFeatures({ layers: [BUILDING_QUERY_LAYER_ID] });
+    type QueriedFeature = (typeof features)[number];
+    const buckets = new Map<number, QueriedFeature[]>();
+
+    for (const f of features) {
+      if (!f.geometry || (f.geometry.type !== 'Polygon' && f.geometry.type !== 'MultiPolygon')) {
+        continue;
+      }
+      const heightBlocks = extractBuildingHeight((f.properties ?? {}) as Record<string, unknown>);
+      let list = buckets.get(heightBlocks);
+      if (!list) {
+        list = [];
+        buckets.set(heightBlocks, list);
+      }
+      list.push(f);
+    }
+
+    const heightGrid = new Uint8Array(w * h);
+    offscreenCtx.imageSmoothingEnabled = false;
+    const sortedHeights = Array.from(buckets.keys()).sort((a, b) => a - b);
+
+    for (const heightBlocks of sortedHeights) {
+      const list = buckets.get(heightBlocks);
+      if (!list || list.length === 0) continue;
+
+      offscreenCtx.clearRect(0, 0, w, h);
+      offscreenCtx.fillStyle = '#ffffff';
+      for (const f of list) {
+        const geom = f.geometry;
+        if (geom.type === 'Polygon') {
+          drawPolygonCoords(offscreenCtx, geom.coordinates as number[][][], minBx, minBy, cellStep);
+        } else if (geom.type === 'MultiPolygon') {
+          const polys = geom.coordinates as number[][][][];
+          for (let p = 0; p < polys.length; p++) {
+            drawPolygonCoords(offscreenCtx, polys[p], minBx, minBy, cellStep);
+          }
+        }
+      }
+
+      const pixels = offscreenCtx.getImageData(0, 0, w, h).data;
+      for (let i = 0; i < w * h; i++) {
+        if (pixels[i * 4 + 3] >= 128) {
+          heightGrid[i] = heightBlocks;
+        }
+      }
+    }
+
+    const mesh = buildBuildingMesh(heightGrid, w, h, cellStep, waterDepthEnabled);
+
+    gridMinBx = minBx;
+    gridMinBy = minBy;
+    gridW = w;
+    gridH = h;
+    gridCellStep = cellStep;
+    gridBaseStep = baseStep;
+    meshActive = true;
+    pendingMesh = mesh;
+    map.triggerRepaint();
+  };
+
+  const scheduleRebuild = (delayMs = 100): void => {
+    if (destroyed) return;
+    if (rebuildTimer !== null) {
+      window.clearTimeout(rebuildTimer);
+    }
+    rebuildTimer = window.setTimeout(() => {
+      rebuildTimer = null;
+      rebuildGrid();
+    }, delayMs);
+  };
+
+  const onMove = () => {
+    if (!isViewportInsideGrid()) {
+      scheduleRebuild(32);
+    }
+  };
+  const onMoveEnd = () => scheduleRebuild(50);
+  const onIdle = () => scheduleRebuild(110);
+  const onSourceData = (e: { isSourceLoaded?: boolean }) => {
+    if (e.isSourceLoaded) {
+      scheduleRebuild(140);
+    }
+  };
+
+  const layer: CustomLayerInterface = {
+    id: VOXEL_BUILDING_LAYER_ID,
+    type: 'custom',
+    renderingMode: '3d',
+
+    onAdd(_map, gl) {
+      glRef = gl;
+
+      program = linkProgram(gl, BUILDING_VERT_SRC, BUILDING_FRAG_SRC);
+      if (program) {
+        aPosLoc = gl.getAttribLocation(program, 'a_pos');
+        aColorLoc = gl.getAttribLocation(program, 'a_color');
+        aShadeLoc = gl.getAttribLocation(program, 'a_shade');
+        aBlockUVLoc = gl.getAttribLocation(program, 'a_blockUV');
+        uMatrixLoc = gl.getUniformLocation(program, 'u_matrix');
+        uOpacityLoc = gl.getUniformLocation(program, 'u_opacity');
+        uGridStrengthLoc = gl.getUniformLocation(program, 'u_gridStrength');
+      }
+
+      vertexBuffer = gl.createBuffer();
+
+      map.on('move', onMove);
+      map.on('moveend', onMoveEnd);
+      map.on('idle', onIdle);
+      map.on('sourcedata', onSourceData);
+
+      scheduleRebuild(0);
+    },
+
+    onRemove(_map, gl) {
+      map.off('move', onMove);
+      map.off('moveend', onMoveEnd);
+      map.off('idle', onIdle);
+      map.off('sourcedata', onSourceData);
+
+      if (program) {
+        gl.deleteProgram(program);
+        program = null;
+      }
+      if (vertexBuffer) {
+        gl.deleteBuffer(vertexBuffer);
+        vertexBuffer = null;
+      }
+      vertexCount = 0;
+      glRef = null;
+    },
+
+    render(gl, options: CustomRenderMethodInput) {
+      if (!program || !vertexBuffer) return;
+
+      if (pendingMesh) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, pendingMesh, gl.DYNAMIC_DRAW);
+        vertexCount = pendingMesh.length / FLOATS_PER_VERTEX;
+        pendingMesh = null;
+      }
+
+      if (!visible || !meshActive || vertexCount === 0) return;
+
+      const zoom = map.getZoom();
+      const opacity = computeBuildingOpacity(zoom);
+      if (opacity <= 0.001) return;
+
+      const mainMatrix = options.defaultProjectionData?.mainMatrix;
+      if (!mainMatrix) return;
+
+      // High-precision Float64 origin shift matching voxelGroundLayer
+      const x0 = gridMinBx / WORLD_BLOCKS;
+      const y0 = gridMinBy / WORLD_BLOCKS;
+
+      const shifted = new Float32Array(16);
+      for (let i = 0; i < 12; i++) {
+        shifted[i] = mainMatrix[i];
+      }
+      shifted[12] = mainMatrix[0] * x0 + mainMatrix[4] * y0 + mainMatrix[12];
+      shifted[13] = mainMatrix[1] * x0 + mainMatrix[5] * y0 + mainMatrix[13];
+      shifted[14] = mainMatrix[2] * x0 + mainMatrix[6] * y0 + mainMatrix[14];
+      shifted[15] = mainMatrix[3] * x0 + mainMatrix[7] * y0 + mainMatrix[15];
+
+      const gridStrength = zoom >= 16.0 ? 1.0 : Math.max(0, (zoom - 15.0) / 1.0);
+
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(true);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.disable(gl.CULL_FACE);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+      gl.useProgram(program);
+      gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
+
+      gl.enableVertexAttribArray(aPosLoc);
+      gl.vertexAttribPointer(aPosLoc, 3, gl.FLOAT, false, STRIDE_BYTES, 0);
+      gl.enableVertexAttribArray(aColorLoc);
+      gl.vertexAttribPointer(aColorLoc, 3, gl.FLOAT, false, STRIDE_BYTES, 12);
+      gl.enableVertexAttribArray(aShadeLoc);
+      gl.vertexAttribPointer(aShadeLoc, 1, gl.FLOAT, false, STRIDE_BYTES, 24);
+      gl.enableVertexAttribArray(aBlockUVLoc);
+      gl.vertexAttribPointer(aBlockUVLoc, 2, gl.FLOAT, false, STRIDE_BYTES, 28);
+
+      gl.uniformMatrix4fv(uMatrixLoc, false, shifted);
+      gl.uniform1f(uOpacityLoc, opacity);
+      gl.uniform1f(uGridStrengthLoc, gridStrength);
+
+      gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
+
+      gl.disableVertexAttribArray(aPosLoc);
+      gl.disableVertexAttribArray(aColorLoc);
+      gl.disableVertexAttribArray(aShadeLoc);
+      gl.disableVertexAttribArray(aBlockUVLoc);
+      gl.depthMask(false);
+    },
+  };
+
+  const setVisible = (next: boolean): void => {
+    if (visible === next) return;
+    visible = next;
+    scheduleRebuild(0);
+    map.triggerRepaint();
+  };
+
+  const setWaterDepthEnabled = (enabled: boolean): void => {
+    if (waterDepthEnabled === enabled) return;
+    waterDepthEnabled = enabled;
+    scheduleRebuild(0);
+    map.triggerRepaint();
+  };
+
+  const invalidate = (): void => {
+    scheduleRebuild(0);
+  };
+
+  const destroy = (): void => {
+    destroyed = true;
+    if (rebuildTimer !== null) {
+      window.clearTimeout(rebuildTimer);
+      rebuildTimer = null;
+    }
+    if (map.getLayer(VOXEL_BUILDING_LAYER_ID)) {
+      map.removeLayer(VOXEL_BUILDING_LAYER_ID);
+    } else {
+      map.off('move', onMove);
+      map.off('moveend', onMoveEnd);
+      map.off('idle', onIdle);
+      map.off('sourcedata', onSourceData);
+      if (glRef) {
+        if (program) glRef.deleteProgram(program);
+        if (vertexBuffer) glRef.deleteBuffer(vertexBuffer);
+      }
+      glRef = null;
+    }
+  };
+
+  return { layer, setVisible, setWaterDepthEnabled, invalidate, destroy };
+}
